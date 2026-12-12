@@ -85,6 +85,7 @@ export const executors: ProviderExecutors = {
 export const proxy: ProviderProxyExecutor = defineProviderProxy({
   service,
   baseUrl: githubApiBaseUrl,
+  redirect: "manual",
   // Resolved rather than `bearer`, because an installation credential has no
   // stored token: it is minted from the App key at request time.
   auth: {
@@ -100,7 +101,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   },
 });
 
-async function resolveGitHubAccessToken(context: ExecutionContext, fetcher: typeof fetch): Promise<string> {
+export async function resolveGitHubAccessToken(context: ExecutionContext, fetcher: typeof fetch): Promise<string> {
   const credential = await context.getCredential(service);
   if (credential?.authType === "custom_credential") {
     return createGitHubInstallationTokenResolver(credential.values, fetcher)(context.signal);

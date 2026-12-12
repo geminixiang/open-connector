@@ -21,6 +21,7 @@ export type GitHubActionContext = {
 export type GitHubActionHandler = (input: Record<string, unknown>, context: GitHubActionContext) => Promise<unknown>;
 
 interface GitHubJsonRequest {
+  redirect?: RequestRedirect;
   signal?: AbortSignal;
   method?: string;
   path: string;
@@ -56,6 +57,7 @@ interface GitHubTextTail {
 export async function githubRequestJson<T>(input: GitHubJsonRequest): Promise<T> {
   const url = buildGitHubUrl(input.path, input.query);
   const response = await input.fetcher(url, {
+    redirect: input.redirect,
     method: input.method ?? "GET",
     signal: input.signal,
     headers: githubHeaders(input.accessToken, input.body !== undefined),

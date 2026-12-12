@@ -10,7 +10,7 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { ConnectionError } from "../../connection-error.ts";
 import { defaultConnectionName } from "../../connection-service.ts";
-import { optionalString } from "../../core/cast.ts";
+import { optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
 import { isCloudflareWorkerRuntime } from "../../core/runtime-execution.ts";
 import {
   ActionInputDepthError,
@@ -307,6 +307,9 @@ export function createRuntimeExecutionRoutes({
       return writeRuntimeSuccess(context, result.response, result.meta);
     }
 
+    const upstreamStatus = optionalInteger(optionalRecord(result.data)?.status);
+    if (service === "github" && upstreamStatus !== undefined && upstreamStatus >= 300 && upstreamStatus < 400)
+      return new Response(null, { status: upstreamStatus, headers: { "cache-control": "no-store" } });
     return writeRuntimeFailure(context, serializeProxyFailure(result));
   });
 
