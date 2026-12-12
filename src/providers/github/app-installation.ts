@@ -210,6 +210,7 @@ export async function mintGitHubInstallationToken(
     const minted = await githubRequestJson<Record<string, unknown>>({
       method: "POST",
       path: `/app/installations/${encodeURIComponent(credential.installationId)}/access_tokens`,
+      redirect: "manual",
       body: {},
       accessToken: await signGitHubAppJwt(credential),
       fetcher,

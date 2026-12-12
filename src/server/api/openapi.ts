@@ -534,6 +534,9 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
     "/api/files/{fileId}": createTransitFilePath(),
     "/v1/actions/{actionId}": runPath,
     "/v1/proxy/{service}": createProxyPath(),
+    "/v1/git/github/{connection}/{owner}/{repo}/info/refs": gitPath("info/refs"),
+    "/v1/git/github/{connection}/{owner}/{repo}/git-upload-pack": gitPath("git-upload-pack"),
+    "/v1/git/github/{connection}/{owner}/{repo}/git-receive-pack": gitPath("git-receive-pack"),
     "/v1/providers/{service}/trigger-permissions": runtimeGetOperation(
       "Triggers",
       "Read provider-native Trigger permission guidance.",
@@ -1927,13 +1930,61 @@ function createRunPath(): Record<string, unknown> {
   };
 }
 
+function gitPath(operation: "info/refs" | "git-upload-pack" | "git-receive-pack"): Record<string, unknown> {
+  const discovery = operation === "info/refs";
+  const binary = { schema: { type: "string", format: "binary" } };
+  return {
+    parameters: ["connection", "owner", "repo"].map((name) => ({
+      in: "path",
+      name,
+      required: true,
+      schema: { type: "string" },
+    })),
+    [discovery ? "get" : "post"]: {
+      tags: ["Proxy"],
+      summary: `GitHub smart HTTP: ${operation}`,
+      description:
+        "Requires an explicit github-git runtime grant and the selected local GitHub connection ID. The repository name includes .git. Streams up to 256 MiB per direction; request deadline 120 seconds. Redirects are never followed and carry no Location.",
+      parameters: discovery
+        ? [
+            {
+              in: "query",
+              name: "service",
+              required: true,
+              schema: { type: "string", enum: ["git-upload-pack", "git-receive-pack"] },
+            },
+          ]
+        : [],
+      requestBody: discovery
+        ? undefined
+        : { required: true, content: { [`application/x-${operation}-request`]: binary } },
+      responses: {
+        200: {
+          description: "Git smart HTTP response",
+          content: discovery
+            ? {
+                "application/x-git-upload-pack-advertisement": binary,
+                "application/x-git-receive-pack-advertisement": binary,
+              }
+            : { [`application/x-${operation}-result`]: binary },
+        },
+        "3XX": { description: "Upstream redirect, without body or headers" },
+        403: { description: "Missing Git or connection grant" },
+        404: { description: "Connection missing from caller scope or repository unavailable" },
+        413: { description: "Request too large" },
+        504: { description: "Deadline expired before response" },
+      },
+    },
+  };
+}
+
 function createProxyPath(): Record<string, unknown> {
   return {
     post: {
       tags: ["Proxy"],
       summary: "Proxy one provider API request.",
       description:
-        "Executes through the selected connection. When a local provider proxy built on the shared proxy answers with a non-redirect error status, the failure envelope carries data.status and the provider response headers in data.headers, in the same shape as a success; an unfollowed redirect carries no headers, and hand-written provider proxies don't return error headers yet. Local connections use the local provider proxy; SaaS connections use the project proxy without loading local credentials. SaaS accepts GET/POST/PUT/PATCH/DELETE, primitive query values, string non-authentication headers and JSON/text bodies only; accessGrant and unknown fields are rejected. SaaS execution has a 300-second POST budget and a 64 MiB decoded JSON envelope limit, preserves the upstream status inside data.status, and supplies distinct local executionId and remoteExecutionId in meta. Failed or cancelled calls are never automatically replayed; remote side effects may have completed.",
+        "Executes through the selected connection. The local GitHub proxy returns upstream redirects as empty HTTP 3xx responses without Location and never follows them; remote SaaS GitHub proxy transport is unsupported. When a local provider proxy built on the shared proxy answers with a non-redirect error status, the failure envelope carries data.status and the provider response headers in data.headers, in the same shape as a success; an unfollowed redirect carries no headers, and hand-written provider proxies don't return error headers yet. Local connections use the local provider proxy; SaaS connections use the project proxy without loading local credentials. SaaS accepts GET/POST/PUT/PATCH/DELETE, primitive query values, string non-authentication headers and JSON/text bodies only; accessGrant and unknown fields are rejected. SaaS execution has a 300-second POST budget and a 64 MiB decoded JSON envelope limit, preserves the upstream status inside data.status, and supplies distinct local executionId and remoteExecutionId in meta. Failed or cancelled calls are never automatically replayed; remote side effects may have completed.",
       parameters: [
         {
           name: "service",
