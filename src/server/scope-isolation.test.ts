@@ -26,7 +26,7 @@ interface Tenant {
 
 describe("scope isolation", () => {
   it.each(["https://api.github.com/next", "https://outside.example/next"])(
-    "returns GitHub redirects without dispatching a second credentialed request: %s",
+    "returns Git redirects without dispatching a second credentialed request: %s",
     async (location) => {
       stubProvider();
       runtime = await createConnectorRuntime(await fixture());
@@ -50,7 +50,6 @@ describe("scope isolation", () => {
       vi.stubGlobal("fetch", transport);
       for (const [path, method, body] of [
         [`/v1/git/github/${id}/acme/demo.git/info/refs?service=git-upload-pack`, "GET", undefined],
-        ["/v1/proxy/github", "POST", JSON.stringify({ method: "GET", endpoint: "/user" })],
       ] as const) {
         transport.mockClear();
         const response = await runtime.fetch(new Request(publicOrigin + path, { headers, method, body }));

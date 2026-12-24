@@ -123,13 +123,6 @@ export class ProxyRunner {
       });
       this.options.logger?.info(logContext, "proxy request started");
       if (target.kind === "saas") {
-        if (provider.service === "github")
-          return {
-            ok: false,
-            kind: "unsupported",
-            errorCode: "proxy_not_supported",
-            message: "GitHub proxy requires a transport that reports redirects without following them.",
-          };
         executionId = crypto.randomUUID();
         input.signal?.throwIfAborted();
         if (!this.options.saas) throw new SaasError("oauth_source_unavailable", "SaaS execution is unavailable.", 503);

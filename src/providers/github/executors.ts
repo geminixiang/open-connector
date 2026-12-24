@@ -85,7 +85,6 @@ export const executors: ProviderExecutors = {
 export const proxy: ProviderProxyExecutor = defineProviderProxy({
   service,
   baseUrl: githubApiBaseUrl,
-  redirect: "manual",
   // Resolved rather than `bearer`, because an installation credential has no
   // stored token: it is minted from the App key at request time.
   auth: {
@@ -96,7 +95,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   },
   skipDnsValidation: true,
   customizeRequest({ headers }) {
-    headers.set("accept", githubDefaultAcceptHeader);
+    if (!headers.has("accept")) headers.set("accept", githubDefaultAcceptHeader);
     headers.set("x-github-api-version", githubApiVersion);
   },
 });
