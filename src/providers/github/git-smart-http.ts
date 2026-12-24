@@ -3,8 +3,8 @@ import type { ExecutionContext } from "../../core/types.ts";
 import { basicAuthorizationHeader, createProviderFetch } from "../provider-runtime.ts";
 import { resolveGitHubAccessToken } from "./executors.ts";
 
-export const gitTransferLimit: number = 256 * 1024 * 1024;
-export const gitTransferTimeoutMs = 120_000;
+export const gitTransferLimit: number = 1024 * 1024 * 1024;
+export const gitIdleTimeoutMs = 120_000;
 interface GitTarget {
   path: string;
   service: string;
@@ -19,7 +19,7 @@ export function matchGitRequest(
   operation: string,
 ): GitTarget | undefined {
   if (
-    !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(owner) ||
+    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(owner) ||
     !/^[\w.-]{1,100}\.git$/.test(repo) ||
     ["..git", "...git"].includes(repo)
   )
@@ -34,7 +34,7 @@ export function matchGitRequest(
       : request.method !== "POST" ||
         url.search ||
         request.headers.get("content-type") !== `application/x-${service}-request` ||
-        request.headers.has("content-encoding") ||
+        !["gzip", null].includes(request.headers.get("content-encoding")) ||
         !request.body
   )
     return;
@@ -45,6 +45,7 @@ function limitStream(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   onOverflow: () => void,
+  onChunk: () => void,
 ): ReadableStream<Uint8Array> {
   let count = 0;
   return body.pipeThrough(
@@ -55,6 +56,7 @@ function limitStream(
           onOverflow();
           throw new Error("Git transfer exceeds limit");
         }
+        onChunk();
         controller.enqueue(chunk);
       },
     }),
@@ -62,11 +64,35 @@ function limitStream(
   );
 }
 
+/** A renamed repository answers discovery with its new address. Only another GitHub repository is accepted. */
+function renamedRepository(response: Response, service: string): string | undefined {
+  const location = response.headers.get("location") ?? "";
+  const match =
+    /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_-]{0,38})\/([\w.-]{1,100}?)(?:\.git)?\/info\/refs\?service=([a-z-]+)$/.exec(
+      location,
+    );
+  if (!match || match[3] !== service || [".", ".."].includes(match[2]!)) return undefined;
+  return `/${match[1]}/${match[2]}.git/info/refs?service=${service}`;
+}
+
 /** Binary Git packet lines and pack streams must not pass through the JSON API proxy. */
-export async function forwardGit(request: Request, target: GitTarget, context: ExecutionContext): Promise<Response> {
+export async function forwardGit(
+  request: Request,
+  target: GitTarget,
+  context: ExecutionContext,
+  gatewayPath = "",
+): Promise<Response> {
   const transport = createProviderFetch({ skipDnsValidation: true });
   const overflow = new AbortController();
-  const deadline = AbortSignal.any([context.signal ?? request.signal, overflow.signal]);
+  const idle = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const active = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(new DOMException("Git transfer stalled", "TimeoutError")), gitIdleTimeoutMs);
+  };
+  active();
+  const deadline = AbortSignal.any([context.signal ?? request.signal, overflow.signal, idle.signal]);
+  deadline.addEventListener("abort", () => clearTimeout(timer), { once: true });
   const token = await resolveGitHubAccessToken({ ...context, signal: deadline }, transport);
   deadline.throwIfAborted();
   const type = `application/x-${target.service}-${target.discovery ? "advertisement" : "result"}`;
@@ -76,6 +102,7 @@ export async function forwardGit(request: Request, target: GitTarget, context: E
     "accept-encoding": "identity",
   });
   if (!target.discovery) headers.set("content-type", `application/x-${target.service}-request`);
+  if (request.headers.get("content-encoding") === "gzip") headers.set("content-encoding", "gzip");
   const protocol = request.headers.get("git-protocol");
   if (protocol === "version=2" || protocol === "version=1") headers.set("git-protocol", protocol);
   const init: RequestInit & { duplex: "half" } = {
@@ -84,14 +111,31 @@ export async function forwardGit(request: Request, target: GitTarget, context: E
     headers,
     signal: deadline,
     duplex: "half",
-    body: !target.discovery && request.body ? limitStream(request.body, deadline, () => overflow.abort()) : undefined,
+    body:
+      !target.discovery && request.body
+        ? limitStream(request.body, deadline, () => overflow.abort(), active)
+        : undefined,
   };
   let response: Response;
   try {
     response = await transport(`https://github.com${target.path}`, init);
   } catch (e) {
+    clearTimeout(timer);
     if (overflow.signal.aborted) return new Response(null, { status: 413 });
+    if (idle.signal.aborted) return new Response(null, { status: 504 });
     throw e;
+  }
+  const renamed =
+    target.discovery && [301, 302, 307, 308].includes(response.status)
+      ? renamedRepository(response, target.service)
+      : undefined;
+  if (renamed) {
+    clearTimeout(timer);
+    await response.body?.cancel();
+    return new Response(null, {
+      status: response.status,
+      headers: { "location": gatewayPath + renamed, "cache-control": "no-store" },
+    });
   }
   if (
     response.status !== 200 ||
@@ -99,14 +143,15 @@ export async function forwardGit(request: Request, target: GitTarget, context: E
     !response.body ||
     Number(response.headers.get("content-length")) > gitTransferLimit
   ) {
+    clearTimeout(timer);
     await response.body?.cancel();
     return new Response(null, {
       status: response.status >= 300 && response.status <= 599 ? response.status : 502,
       headers: { "cache-control": "no-store" },
     });
   }
-  return new Response(
-    limitStream(response.body, deadline, () => overflow.abort()),
-    { headers: { "content-type": type, "cache-control": "no-store" } },
-  );
+  const body = limitStream(response.body, deadline, () => overflow.abort(), active);
+  return new Response(body.pipeThrough(new TransformStream({ flush: () => clearTimeout(timer) })), {
+    headers: { "content-type": type, "cache-control": "no-store" },
+  });
 }

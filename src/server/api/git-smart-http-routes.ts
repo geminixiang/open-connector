@@ -17,18 +17,18 @@ export function createGitSmartHttpRoutes(options: GitOptions, getPolicy: PolicyS
       const grant = readRuntimeGrant(c);
       if (!grant?.allowedProxies.includes(permission)) return c.body(null, 403);
       const policy = await getPolicy(c);
-      if (!policy.evaluateProxy(permission).allowed) return c.body(null, 403);
+      if (!policy.evaluateProxy(permission).allowed || !policy.evaluateProxy("github").allowed)
+        return c.body(null, 403);
       if (!options.catalog.providers.some((p) => p.service === "github")) return c.body(null, 404);
       const { connection: connectionId, owner, repo } = c.req.param();
       if (!connectionId || !owner || !repo) return c.body(null, 404);
-      const { matchGitRequest, forwardGit, gitTransferLimit, gitTransferTimeoutMs } =
+      const { matchGitRequest, forwardGit, gitTransferLimit } =
         await import("../../providers/github/git-smart-http.ts");
       const request = c.req.raw;
       const target = matchGitRequest(request, owner, repo, op);
       if (!target) return c.body(null, 400);
       if (Number(request.headers.get("content-length")) > gitTransferLimit) return c.body(null, 413);
-      const deadline = AbortSignal.timeout(gitTransferTimeoutMs);
-      const signal = AbortSignal.any([request.signal, deadline]);
+      const signal = request.signal;
       try {
         return await withRuntimeExecution(
           options,
@@ -47,11 +47,15 @@ export function createGitSmartHttpRoutes(options: GitOptions, getPolicy: PolicyS
               signal,
             });
             if (selected.kind !== "local") return c.body(null, 501);
-            return forwardGit(request, target, { getCredential: selected.getCredential, signal });
+            return forwardGit(
+              request,
+              target,
+              { getCredential: selected.getCredential, signal },
+              `/v1/git/github/${connectionId}`,
+            );
           },
         );
       } catch (error) {
-        if (deadline.aborted) return c.body(null, 504);
         if (
           (error instanceof ConnectionError && error.code === "connection_not_found") ||
           (error instanceof ExecutionError && error.kind === "not_found")

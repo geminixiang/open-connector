@@ -1,7 +1,7 @@
 import type { ExecutionContext } from "../../core/types.ts";
 
 import { afterEach, expect, it, vi } from "vitest";
-import { forwardGit, gitTransferLimit, matchGitRequest } from "./git-smart-http.ts";
+import { forwardGit, gitIdleTimeoutMs, gitTransferLimit, matchGitRequest } from "./git-smart-http.ts";
 const context: ExecutionContext = {
   getCredential: async () => ({
     authType: "api_key",
@@ -91,4 +91,69 @@ it("keeps the request deadline active after upstream headers arrive", async () =
   const read = response.body!.getReader().read();
   control.abort(new DOMException("Deadline exceeded", "TimeoutError"));
   await expect(read).rejects.toThrow("Deadline exceeded");
+});
+it("forwards a compressed request unchanged", async () => {
+  const request = new Request(url, {
+    method: "POST",
+    body: new Uint8Array([31, 139, 8]),
+    headers: { ...headers, "content-encoding": "gzip" },
+  });
+  const target = matchGitRequest(request, "acme", "demo.git", rpc)!;
+  const transport = vi.fn(async (_input: unknown, init: RequestInit) => {
+    expect(new Headers(init.headers).get("content-encoding")).toBe("gzip");
+    return new Response("ok", { headers: { "content-type": `application/x-${rpc}-result` } });
+  });
+  vi.stubGlobal("fetch", transport);
+  expect(await (await forwardGit(request, target, context)).text()).toBe("ok");
+  expect(transport).toHaveBeenCalledOnce();
+});
+it.each([
+  [
+    "https://github.com/new/name.git/info/refs?service=git-upload-pack",
+    "/gw/new/name.git/info/refs?service=git-upload-pack",
+  ],
+  [
+    "https://github.com/new/name/info/refs?service=git-upload-pack",
+    "/gw/new/name.git/info/refs?service=git-upload-pack",
+  ],
+  ["https://github.com/new/name.git/info/refs?service=git-receive-pack", null],
+  ["https://github.com.evil.example/new/name.git/info/refs?service=git-upload-pack", null],
+  ["https://user@github.com/new/name.git/info/refs?service=git-upload-pack", null],
+  ["https://github.com/login?return_to=x", null],
+])("reports a rename but no other redirect: %s", async (location, expected) => {
+  const target = matchGitRequest(advertisement, "acme", "demo.git", "info/refs")!;
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 301, headers: { location } }));
+  const response = await forwardGit(advertisement, target, context, "/gw");
+  expect(response.status).toBe(301);
+  expect(response.headers.get("location")).toBe(expected);
+});
+it("stops a silent transfer but not a slow one", async () => {
+  vi.useFakeTimers();
+  try {
+    const target = matchGitRequest(advertisement, "acme", "demo.git", "info/refs")!;
+    let push!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              push = () => c.enqueue(new Uint8Array(1));
+            },
+          }),
+          { headers: { "content-type": "application/x-git-upload-pack-advertisement" } },
+        ),
+    );
+    const reader = (await forwardGit(advertisement, target, context)).body!.getReader();
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(gitIdleTimeoutMs - 1000);
+      push();
+      expect((await reader.read()).done).toBe(false);
+    }
+    const last = expect(reader.read()).rejects.toThrow("stalled");
+    await vi.advanceTimersByTimeAsync(gitIdleTimeoutMs + 1000);
+    await last;
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -151,7 +151,7 @@ it("streams real git clone, push and fetch over a scoped runtime route to a TLS 
       expect(r.status).toBe(200);
       return (await r.json()).token as string;
     };
-    const token = await mint(["github-git"], [id]);
+    const token = await mint(["github", "github-git"], [id]);
     const path = (connection: string) => `/v1/git/github/${connection}/acme/demo.git`;
     const adv = (connection: string, t: string) =>
       runtime.fetch(
@@ -160,10 +160,10 @@ it("streams real git clone, push and fetch over a scoped runtime route to a TLS 
         }),
       );
     expect((await adv(id, await mint(["github"], [id]))).status).toBe(403);
-    expect((await adv(id, await mint(["github-git"], []))).status).toBe(403);
+    expect((await adv(id, await mint(["github", "github-git"], []))).status).toBe(403);
     expect((await adv(sibling, token)).status).toBe(403);
     expect((await adv(otherScope, token)).status).toBe(404);
-    expect((await adv(otherScope, await mint(["github-git"], [otherScope]))).status).toBe(404);
+    expect((await adv(otherScope, await mint(["github", "github-git"], [otherScope]))).status).toBe(404);
     expect(upstreamCalls).toBe(0);
     const remote = base + path(id);
     const auth = ["-c", `http.extraHeader=Authorization: Bearer ${token}`];
