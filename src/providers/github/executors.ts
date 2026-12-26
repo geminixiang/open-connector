@@ -92,8 +92,8 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
     },
   },
   skipDnsValidation: true,
+  defaultHeaders: { accept: githubDefaultAcceptHeader },
   customizeRequest({ headers }) {
-    headers.set("accept", githubDefaultAcceptHeader);
     headers.set("x-github-api-version", githubApiVersion);
   },
 });
