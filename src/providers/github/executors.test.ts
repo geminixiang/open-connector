@@ -307,3 +307,17 @@ describe("GitHub App installation validation", () => {
     ).rejects.toMatchObject({ status: 404 });
   });
 });
+
+it.each([undefined, "application/vnd.github.v3.diff", "application/octet-stream"])(
+  "respects the proxy caller's Accept preference (%s) while pinning the GitHub API version",
+  async (accept) => {
+    const requests = stubFetch([() => Response.json({})]);
+    const headers: Record<string, string> = { "x-github-api-version": "ignored" };
+    if (accept) headers.Accept = accept;
+    const result = await proxy({ method: "GET", endpoint: "/repos/example/project/pulls/1", headers }, apiKeyContext);
+    expect(result.ok).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers.get("accept")).toBe(accept ?? "application/vnd.github+json");
+    expect(requests[0]?.headers.get("x-github-api-version")).toBe("2022-11-28");
+  },
+);
