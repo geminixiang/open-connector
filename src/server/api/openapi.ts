@@ -534,6 +534,35 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
     "/api/files/{fileId}": createTransitFilePath(),
     "/v1/actions/{actionId}": runPath,
     "/v1/proxy/{service}": createProxyPath(),
+    "/v1/download/{service}/{connection}/{path}": {
+      parameters: ["service", "connection", "path"].map((name) => ({
+        in: "path",
+        name,
+        required: true,
+        schema: { type: "string" },
+      })),
+      get: {
+        tags: ["Proxy"],
+        summary: "Stream a provider-defined download",
+        description:
+          "The final path spans one or more segments on the provider. HEAD returns only headers. Requires a scoped token with the explicit local connection ID and the exact `download:<service>` permission. This permission does not grant access to the JSON proxy. This does not provide an arbitrary URL fetcher.",
+        parameters: ["Range", "If-None-Match", "If-Modified-Since"].map((name) => ({
+          in: "header",
+          name,
+          schema: { type: "string" },
+        })),
+        responses: {
+          200: {
+            description: "File",
+            content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } },
+          },
+          206: { description: "Partial file" },
+          304: { description: "Unmodified" },
+          416: { description: "Unsatisfiable range" },
+          default: { description: "Invalid request, permission denied, unsupported provider or transfer failure" },
+        },
+      },
+    },
     "/v1/git/{service}/{connection}/{owner}/{repo}/info/refs": gitPath("info/refs"),
     "/v1/git/{service}/{connection}/{owner}/{repo}/git-upload-pack": gitPath("git-upload-pack"),
     "/v1/git/{service}/{connection}/{owner}/{repo}/git-receive-pack": gitPath("git-receive-pack"),

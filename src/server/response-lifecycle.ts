@@ -1,16 +1,21 @@
-/** Release ordinary responses immediately and SSE or Git responses when their body ends or is cancelled. */
+const transfers = new WeakSet<ReadableStream>();
+
+export function trackTransfer(response: Response): Response {
+  if (response.body) transfers.add(response.body);
+  return response;
+}
+
 export function releaseAfterResponse(response: Response, controller: AbortController, release: () => void): Response {
   // MCP can return an SSE response before its tool finishes. Preserve ordinary responses, including Content-Length.
   if (
-    response.body === null ||
-    !/^(?:text\/event-stream\b|application\/x-git-(?:upload|receive)-pack-(?:result|advertisement)$)/i.test(
-      response.headers.get("content-type") ?? "",
-    )
+    !response.body ||
+    (!transfers.has(response.body) && !/^text\/event-stream\b/i.test(response.headers.get("content-type") ?? ""))
   ) {
     release();
     return response;
   }
 
+  const transfer = transfers.has(response.body);
   const reader = response.body.getReader();
   const body = new ReadableStream<Uint8Array>({
     async pull(stream) {
@@ -23,7 +28,7 @@ export function releaseAfterResponse(response: Response, controller: AbortContro
       } catch (error) {
         controller.abort(error);
         release();
-        stream.error(error);
+        stream.error(transfer ? new Error("Transfer interrupted") : error);
       }
     },
     cancel(reason) {

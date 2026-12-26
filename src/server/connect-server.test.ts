@@ -2176,7 +2176,10 @@ describe("ConnectServer", () => {
     const registered = new Set(
       app.routes
         .filter((route) => route.method !== "ALL" && isServedPath(route.path))
-        .map((route) => `${route.method} ${route.path.replaceAll(/:([A-Za-z0-9_]+)/gu, "{$1}")}`),
+        .map(
+          (route) =>
+            `${route.method} ${route.path.replaceAll(/:([A-Za-z0-9_]+)/gu, "{$1}").replace(/\/\*$/u, "/{path}")}`,
+        ),
     );
 
     expect(registered.size).toBeGreaterThanOrEqual(20);

@@ -7,37 +7,56 @@ import { ExecutionError } from "../../core/execution-error.ts";
 import { withRuntimeExecution } from "../../core/runtime-execution.ts";
 import { resolveExecutionTarget } from "../../execution-target.ts";
 import { ProviderDispatchRequestError, ProviderRequestError } from "../../providers/provider-runtime.ts";
+import { trackTransfer } from "../response-lifecycle.ts";
 import { readRuntimeGrant } from "./auth.ts";
-interface GitOptions extends Pick<
+interface StreamOptions extends Pick<
   IConnectServerOptions,
   "catalog" | "connections" | "providerLoader" | "providerHttpDispatch" | "network" | "publicOrigin"
 > {}
-export function createGitSmartHttpRoutes(options: GitOptions, getPolicy: PolicySnapshotProvider): Hono {
+export function createStreamRoutes(options: StreamOptions, getPolicy: PolicySnapshotProvider): Hono {
   const app = new Hono();
   const mount = new URL(options.publicOrigin).pathname.replace(/\/+$/, "");
-  for (const op of ["info/refs", "git-upload-pack", "git-receive-pack"]) {
-    app.on(op === "info/refs" ? "GET" : "POST", `/git/:service/:connection/:owner/:repo/${op}`, async (c) => {
+  const routes = [
+    ["git", "GET", "/git/:service/:connection/:owner/:repo/info/refs"],
+    ["git", "POST", "/git/:service/:connection/:owner/:repo/git-upload-pack"],
+    ["git", "POST", "/git/:service/:connection/:owner/:repo/git-receive-pack"],
+    ["download", "GET", "/download/:service/:connection/*"],
+  ] as const;
+  for (const [kind, methodName, pattern] of routes) {
+    app.on(methodName, pattern, async (c) => {
       const { service, connection: connectionId } = c.req.param();
       if (!service || !connectionId) return c.body(null, 404);
-      const permission = `${service}-git`;
+      const permission = `${service}-${kind}`;
       const grant = readRuntimeGrant(c);
-      if (!grant?.allowedProxies.includes(permission)) return c.body(null, 403);
+      if (!grant || (kind === "git" && !grant.allowedProxies.includes(permission))) return c.body(null, 403);
       const policy = await getPolicy(c);
-      if (!policy.evaluateProxy(permission).allowed || !policy.evaluateProxy(service).allowed) return c.body(null, 403);
+      if (kind === "download") {
+        if (!policy.allowsDownload(service)) return c.body(null, 403);
+      } else if (!policy.evaluateProxy(permission).allowed || !policy.evaluateProxy(service).allowed) {
+        return c.body(null, 403);
+      }
       if (!options.catalog.providers.some((p) => p.service === service)) return c.body(null, 404);
       if (!grant.allowedConnections?.includes(connectionId)) return c.body(null, 403);
       const proxy = await options.providerLoader.loadProxyExecutor(service);
-      if (!proxy?.prepareStream) return c.body(null, 404);
+      const prepare = kind === "download" ? proxy?.prepareDownload : proxy?.prepareStream;
+      if (!prepare) return c.body(null, 404);
       const { method, url, body, signal } = c.req.raw;
+      if (
+        kind === "download" &&
+        (body || c.req.header("transfer-encoding") !== undefined || (c.req.header("content-length") ?? "0") !== "0")
+      )
+        return c.body(null, 400);
       const headers = new Headers();
-      for (const name of ["git-protocol", "content-type", "content-encoding", "content-length"]) {
+      for (const name of kind === "download"
+        ? ["range", "if-none-match", "if-modified-since"]
+        : ["git-protocol", "content-type", "content-encoding", "content-length"]) {
         const value = c.req.header(name);
         if (value !== undefined) headers.set(name, value);
       }
-      const prefix = `/v1/git/${service}/${encodeURIComponent(connectionId)}`;
+      const prefix = `/v1/${kind}/${service}/${encodeURIComponent(connectionId)}`;
       const parsed = new URL(url);
-      if (!parsed.pathname.startsWith(prefix + "/")) return c.body(null, 400);
-      const transfer = proxy.prepareStream({
+      if (!parsed.pathname.startsWith(prefix + "/") || parsed.pathname === prefix + "/") return c.body(null, 400);
+      const transfer = prepare({
         method,
         body,
         signal,
@@ -47,6 +66,7 @@ export function createGitSmartHttpRoutes(options: GitOptions, getPolicy: PolicyS
       });
       if (typeof transfer === "number") return c.body(null, transfer);
       if (transfer.access !== "read") {
+        if (kind !== "git") return c.body(null, 403);
         const push = `${permission}-push`;
         if (transfer.access !== "write" || !grant.allowedProxies.includes(push) || !policy.evaluateProxy(push).allowed)
           return c.body(null, 403);
@@ -65,7 +85,8 @@ export function createGitSmartHttpRoutes(options: GitOptions, getPolicy: PolicyS
             signal,
           });
           if (selected.kind !== "local") return c.body(null, 501);
-          return transfer.send({ getCredential: selected.getCredential, signal });
+          const response = await transfer.send({ getCredential: selected.getCredential, signal });
+          return trackTransfer(kind === "git" ? response : await downloadResponse(response, method));
         });
       } catch (error) {
         if (error instanceof ProviderDispatchRequestError) throw error;
@@ -94,4 +115,26 @@ export function createGitSmartHttpRoutes(options: GitOptions, getPolicy: PolicyS
     });
   }
   return app;
+}
+
+async function downloadResponse(response: Response, method: string) {
+  const { status, body } = response;
+  if (response.headers.has("content-encoding") || ![200, 206, 304].includes(status)) {
+    await body?.cancel().catch(() => undefined);
+    const range = response.headers.get("content-range");
+    if (status === 416 && range && /^bytes \*\/\d+$/.test(range))
+      return new Response(null, { status, headers: { "content-range": range } });
+    return new Response(null, { status: status >= 400 && status <= 599 ? status : 502 });
+  }
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "x-content-type-options": "nosniff",
+    "cache-control": "private, no-store",
+  });
+  for (const name of ["content-length", "content-range", "etag", "last-modified", "accept-ranges"]) {
+    const value = response.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  if (method === "HEAD") await body?.cancel().catch(() => undefined);
+  return new Response(method === "HEAD" ? null : body, { status, headers });
 }

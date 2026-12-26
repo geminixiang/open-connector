@@ -555,6 +555,13 @@ export interface ProxyStreamRequest extends Pick<Request, "method" | "headers" |
 
 export interface ProviderProxyExecutor {
   (input: ProxyRequestInput, context: ExecutionContext): Promise<ProxyExecutionResult>;
+  prepareDownload?(request: ProxyStreamRequest):
+    | 400
+    | 413
+    | {
+        access: "read";
+        send(context: ExecutionContext): Promise<Response>;
+      };
   prepareStream?(request: ProxyStreamRequest):
     | 400
     | 413
