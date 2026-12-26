@@ -83,6 +83,14 @@ export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: Co
     return writeRuntimeSuccess(context, status ? apps.filter((app) => app.status === status) : apps);
   });
   app.get("/connections/by-id/:appId", async (context) => {
+    if (hasAdminBearer(context)) {
+      const { managed, verifiedEmail } = await connections.getAdminConnectionDetail(
+        context.req.param("appId"),
+        withinOf(context),
+      );
+      context.header("Cache-Control", "private, no-store");
+      return writeRuntimeSuccess(context, { ...serializeManagedConnection(managed), verifiedEmail });
+    }
     const managed = await connections.getManagedConnection(context.req.param("appId"), withinOf(context));
     return writeRuntimeSuccess(context, serializeManagedConnection(managed));
   });

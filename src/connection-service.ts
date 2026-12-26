@@ -33,6 +33,7 @@ import { apiKeyCredentialFields } from "./core/provider-setup.ts";
 import { CredentialResolver, isOAuthCredentialExpired } from "./credential-resolver.ts";
 import { readOAuthScopes } from "./oauth/oauth-scopes.ts";
 import { GrantRefreshInProgress } from "./oauth/provider-grant.ts";
+import { verifiedCloudAccount } from "./oauth/verified-account.ts";
 import {
   providerFetch,
   ProviderDispatchRequestError,
@@ -559,10 +560,17 @@ export class ConnectionService {
     }
 
     const validation = await this.validateOAuthCredential(service, credential, signal);
+    const verifiedAccount =
+      service === "google_cloud"
+        ? verifiedCloudAccount(validation.profile?.accountId, validation.verifiedAccount)
+        : undefined;
+    if (service === "google_cloud" && !verifiedAccount)
+      throw new ConnectionError("credential_verification_failed", "A verified Google Cloud account is required.");
     this.assertNotCancelled(signal);
     return {
       ...credential,
       ...this.mergeCredentialRuntimeData(provider, "oauth2", credential, validation),
+      verifiedAccount,
     };
   }
 
@@ -602,6 +610,20 @@ export class ConnectionService {
 
   async getManagedConnection(id: string, within?: ScopeFilter): Promise<ManagedConnectionSummary> {
     return this.createManagedConnectionSummary(await this.getStoredConnection(id, within));
+  }
+
+  /** Use a single scoped read so a concurrent reconnect cannot mix two identities. */
+  async getAdminConnectionDetail(
+    id: string,
+    within?: ScopeFilter,
+  ): Promise<{ managed: ManagedConnectionSummary; verifiedEmail: string | undefined }> {
+    const stored = await this.getStoredConnection(id, within);
+    const managed = this.createManagedConnectionSummary(stored);
+    const proof =
+      stored.source !== "saas" && stored.service === "google_cloud" && stored.credential.authType === "oauth2"
+        ? stored.credential.verifiedAccount
+        : undefined;
+    return { managed, verifiedEmail: verifiedCloudAccount(managed.profile.accountId, proof)?.email };
   }
 
   private createManagedConnectionSummary(stored: StoredConnection): ManagedConnectionSummary {

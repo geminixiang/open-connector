@@ -2544,12 +2544,13 @@ function jsonResponse(schema: JsonSchema, description = "JSON response."): Recor
 }
 
 function connectionManagementPaths(): Record<string, unknown> {
-  const app = jsonSchema.object("A stored connection visible to the administrator.", {
+  const connectionProperties = {
     ...runtimeConnectionProperties,
     status: jsonSchema.stringEnum("Current connection state.", ["active", "reauth_required", "error", "disconnected"]),
     providerAccountId: jsonSchema.string("The provider account identifier."),
     comment: jsonSchema.nullableString("An optional administrator note."),
-  });
+  };
+  const app = jsonSchema.object("A stored connection visible to the administrator.", connectionProperties);
   const start = jsonSchema.requiredObject(
     "An OAuth authorization attempt. Poll connectionRequestId to obtain its result.",
     {
@@ -2669,7 +2670,12 @@ function connectionManagementPaths(): Record<string, unknown> {
       errorStatuses: [401, 403],
     }),
     "/v1/connections/by-id/{appId}": runtimeGetOperation("Connections", "Get the current connection state.", {
-      data: app,
+      data: jsonSchema.object("A stored connection.", {
+        ...connectionProperties,
+        verifiedEmail: jsonSchema.string(
+          "Only for admin bearer authentication. The last verified Google Cloud email, not a live authorization check.",
+        ),
+      }),
       parameters: [parameter("appId")],
       errorStatuses: [401, 403, 404],
     }),

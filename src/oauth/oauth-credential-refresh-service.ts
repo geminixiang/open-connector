@@ -10,6 +10,7 @@ import { providerFetch } from "../providers/provider-runtime.ts";
 import { readOAuthClientConfigMetadata, resolveOAuthClientSnapshot } from "./oauth-client-config-service.ts";
 import { readOAuthScopes } from "./oauth-scopes.ts";
 import { expiresAtFromLifetime, requestRefreshToken, requestTokenRevocation } from "./oauth-token.ts";
+import { verifiedCloudAccount } from "./verified-account.ts";
 
 type OAuthCredential = Extract<ResolvedCredential, { authType: "oauth2" }>;
 
@@ -66,6 +67,11 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
         ? new ConnectionError("oauth_reauth_required", `OAuth authorization is no longer valid. Reconnect ${service}.`)
         : new ConnectionError("oauth_token_refresh_failed", message);
     const providerOAuth = await this.providerLoader?.loadProviderOAuthRuntime?.(service);
+    const cloud = service === "google_cloud";
+    const prior = cloud ? verifiedCloudAccount(credential.profile.accountId, credential.verifiedAccount) : undefined;
+    if (cloud && (!providerOAuth?.refreshAccessToken || !prior)) {
+      throw new ConnectionError("oauth_reauth_required", "Reconnect Google Cloud to verify the account.");
+    }
     let refreshed: OAuthTokenResult;
     if (providerOAuth?.refreshAccessToken) {
       refreshed = await providerOAuth.refreshAccessToken({
@@ -90,6 +96,14 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
         createError,
       });
     }
+    if (
+      cloud &&
+      (!refreshed.verifiedAccount ||
+        refreshed.verifiedAccount.subject !== prior?.subject ||
+        refreshed.verifiedAccount.email !== prior?.email)
+    ) {
+      throw new ConnectionError("oauth_reauth_required", "Reconnect Google Cloud to verify the account.");
+    }
     // A provider runtime may report an absolute expiry without a lifetime, or a
     // lifetime without an expiry. Keep a usable lifetime from this response and
     // fall back to the stored one, so dropping it cannot leave a later refresh
@@ -109,6 +123,7 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
 
     return {
       ...refreshed,
+      verifiedAccount: cloud ? prior : undefined,
       authType: "oauth2",
       // Providers only return the token they received. Keep the previous one here when a refresh omits it.
       refreshToken: refreshed.refreshToken ?? credential.refreshToken,

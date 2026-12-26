@@ -295,6 +295,12 @@ export type ProviderDefinition = {
   triggerPermissions?: readonly TriggerPermission[];
 };
 
+/** Provider-asserted management identity, never part of the public profile. */
+export interface VerifiedAccount {
+  subject: string;
+  email: string;
+}
+
 /**
  * A credential resolved for action execution.
  */
@@ -325,6 +331,7 @@ export type ResolvedCredential =
   | {
       /** Stored credential kind selected for execution. */
       authType: "oauth2";
+      verifiedAccount?: VerifiedAccount;
       /** OAuth access token sent to provider APIs. */
       accessToken: string;
       /** Token type used in Authorization headers, usually `Bearer`. */
@@ -418,6 +425,7 @@ export interface RuntimeLogger {
  * Optional metadata returned by provider credential validation.
  */
 export type CredentialValidationResult = {
+  verifiedAccount?: VerifiedAccount;
   /**
    * Provider-side account identity represented by this credential.
    *

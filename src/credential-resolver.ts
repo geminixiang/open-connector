@@ -6,6 +6,7 @@ import type { GrantBinding, GrantReference, ProviderGrantStore } from "./oauth/p
 
 import { ConnectionError } from "./connection-error.ts";
 import { measureExecutionPhase } from "./core/execution-timing.ts";
+import { verifiedCloudAccount } from "./oauth/verified-account.ts";
 import { withProviderHttpDispatchResult } from "./providers/provider-runtime.ts";
 
 type OAuthCredential = Extract<ResolvedCredential, { authType: "oauth2" }>;
@@ -181,7 +182,10 @@ export class CredentialResolver {
     if (this.disconnectingConnections.has(connection.id))
       throw new ConnectionError("connection_changed", "The connection is being disconnected.");
     const service = connection.service;
-    if (credential.metadata.oauthReauthRequired === true) {
+    if (
+      credential.metadata.oauthReauthRequired === true ||
+      (service === "google_cloud" && !verifiedCloudAccount(credential.profile.accountId, credential.verifiedAccount))
+    ) {
       throw new ConnectionError(
         "oauth_reauth_required",
         `OAuth authorization is no longer valid. Reconnect ${service}.`,

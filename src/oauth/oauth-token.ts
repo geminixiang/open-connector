@@ -1,4 +1,4 @@
-import type { OAuth2AuthDefinition } from "../core/types.ts";
+import type { OAuth2AuthDefinition, VerifiedAccount } from "../core/types.ts";
 import type { OAuthClientConfig } from "./oauth-client-config-service.ts";
 
 import { optionalRecord, optionalString, requiredString } from "../core/cast.ts";
@@ -25,6 +25,8 @@ class OAuthTokenResponseSizeError extends Error {}
 
 /** Normalized provider token data returned to the shared OAuth lifecycle. */
 export interface OAuthTokenResult {
+  /** Only a trusted refresh hook may reassert this after checking the new access token. */
+  verifiedAccount?: VerifiedAccount;
   accessToken: string;
   refreshToken?: string;
   tokenType: string;

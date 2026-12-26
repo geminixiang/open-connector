@@ -1,9 +1,12 @@
-import type { ResolvedCredential } from "../core/types.ts";
+import type { ResolvedCredential, VerifiedAccount } from "../core/types.ts";
 import type { OAuthClientConfigService } from "./oauth-client-config-service.ts";
+import type { OAuthTokenResult, ProviderOAuthRuntime } from "./oauth-token.ts";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConnectionError } from "../connection-error.ts";
 import { githubOAuthRuntime } from "../providers/github/oauth.ts";
 import { githubUserAgent } from "../providers/github/runtime-shared.ts";
+import { googleJsonRequest } from "../providers/googledrive/runtime-request.ts";
 import { provider as jiraProvider } from "../providers/jira/definition.ts";
 import { provider as linearMcpProvider } from "../providers/linear_mcp/definition.ts";
 import { ProviderLoader } from "../providers/provider-loader.ts";
@@ -383,6 +386,122 @@ describe("OAuthCredentialRefreshService", () => {
     await new OAuthCredentialRefreshService(clientConfigs).refresh("example", credential);
 
     expect(String(fetcher.mock.calls[0]?.[1]?.body)).toContain("employer=employer-id");
+  });
+});
+
+const cloudAccount = { subject: "cloud-subject", email: "owner@example.invalid" };
+
+function expiredCloudCredential(): OAuthCredential {
+  const credential = expiredCredential({});
+  credential.profile.accountId = cloudAccount.subject;
+  credential.verifiedAccount = { ...cloudAccount };
+  return credential;
+}
+
+function refreshServiceWithRuntime(service: string, oauth: ProviderOAuthRuntime): OAuthCredentialRefreshService {
+  const loader = new ProviderLoader({ [service]: async () => ({ executors: {}, oauth }) });
+  return new OAuthCredentialRefreshService(clientConfigs, loader);
+}
+
+function refreshedCredential(verifiedAccount?: VerifiedAccount): OAuthTokenResult {
+  return {
+    accessToken: "rotated-access",
+    refreshToken: "rotated-refresh",
+    tokenType: "Bearer",
+    metadata: {},
+    verifiedAccount,
+  };
+}
+
+async function expectReauthorization(result: Promise<OAuthCredential>): Promise<void> {
+  await expect(result).rejects.toBeInstanceOf(ConnectionError);
+  await expect(result).rejects.toMatchObject({ code: "oauth_reauth_required" });
+}
+
+describe("Google Cloud refresh identity", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { reason: "the same subject changes email", proof: { ...cloudAccount, email: "changed@example.invalid" } },
+    { reason: "another subject presents the same email", proof: { ...cloudAccount, subject: "other-subject" } },
+    { reason: "the provider returns no proof", proof: undefined },
+  ])("rejects the first refresh when $reason", async ({ proof }) => {
+    const refreshAccessToken = vi.fn(async () => refreshedCredential(proof));
+    const service = refreshServiceWithRuntime("google_cloud", { refreshAccessToken });
+    await expectReauthorization(service.refresh("google_cloud", expiredCloudCredential()));
+    expect(refreshAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it("does not spend the refresh token through the standard flow without a verification hook", async () => {
+    stubRefreshResponse({});
+    const service = refreshServiceWithRuntime("google_cloud", {});
+    await expectReauthorization(service.refresh("google_cloud", expiredCloudCredential()));
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reason: "missing", proof: undefined },
+    { reason: "bound to another principal", proof: { ...cloudAccount, subject: "other-subject" } },
+    { reason: "missing its email", proof: { ...cloudAccount, email: "" } },
+  ])("rejects before calling the hook when the stored proof is $reason", async ({ proof }) => {
+    const refreshAccessToken = vi.fn(async () => refreshedCredential(cloudAccount));
+    const service = refreshServiceWithRuntime("google_cloud", { refreshAccessToken });
+    const previous = expiredCloudCredential();
+    previous.verifiedAccount = proof;
+    await expectReauthorization(service.refresh("google_cloud", previous));
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+  });
+
+  it("rotates credentials without copying the verified email into metadata or the public profile", async () => {
+    const service = refreshServiceWithRuntime("google_cloud", {
+      refreshAccessToken: async () => refreshedCredential({ ...cloudAccount }),
+    });
+    const previous = expiredCloudCredential();
+    const result = await service.refresh("google_cloud", previous);
+    expect(result).toMatchObject({
+      accessToken: "rotated-access",
+      refreshToken: "rotated-refresh",
+      verifiedAccount: cloudAccount,
+    });
+    expect(result.profile).toEqual(previous.profile);
+    expect(JSON.stringify([result.profile, result.metadata])).not.toContain(cloudAccount.email);
+  });
+
+  it("leaves a UserInfo 503 transient and accepts a matching proof on explicit retry", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(
+        Response.json({ sub: cloudAccount.subject, email: cloudAccount.email, email_verified: true }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    const service = refreshServiceWithRuntime("google_cloud", {
+      async refreshAccessToken({ fetcher }) {
+        const account = await googleJsonRequest<{ sub: string; email: string; email_verified: boolean }>(
+          "https://openidconnect.googleapis.com/v1/userinfo",
+          { accessToken: "rotated-access", fetcher, service: "Google UserInfo" },
+        );
+        return refreshedCredential(
+          account.email_verified === true ? { subject: account.sub, email: account.email } : undefined,
+        );
+      },
+    });
+    const previous = expiredCloudCredential();
+    await expect(service.refresh("google_cloud", previous)).rejects.toMatchObject({ status: 503 });
+    expect(fetcher).toHaveBeenCalledOnce();
+    await expect(service.refresh("google_cloud", previous)).resolves.toMatchObject({ verifiedAccount: cloudAccount });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not impose Cloud verification on other providers or adopt their proof", async () => {
+    const service = refreshServiceWithRuntime("example", {
+      refreshAccessToken: async () => refreshedCredential(cloudAccount),
+    });
+    const result = await service.refresh("example", expiredCredential({}));
+    expect(result.accessToken).toBe("rotated-access");
+    expect(result.verifiedAccount).toBeUndefined();
   });
 });
 

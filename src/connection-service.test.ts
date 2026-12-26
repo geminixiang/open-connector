@@ -792,6 +792,27 @@ describe("ConnectionService", () => {
     await expect(service.getCredential("example")).resolves.toBeUndefined();
   });
 
+  it.each([
+    undefined,
+    { subject: "other", email: "a@example.invalid" },
+    { subject: testProfile.accountId, email: "invalid" },
+  ])("rejects unexpired Cloud credentials with invalid stored proof #%#", async (verifiedAccount) => {
+    const store = new MemoryConnectionStore();
+    const service = createService([{ ...oauthProvider, service: "google_cloud" }], { store });
+    const saved = await store.set("google_cloud", "default", {
+      authType: "oauth2",
+      accessToken: "synthetic",
+      tokenType: "Bearer",
+      profile: testProfile,
+      metadata: {},
+      verifiedAccount,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    await expect(service.resolveConnection("google_cloud", undefined, saved.id)).rejects.toMatchObject({
+      code: "oauth_reauth_required",
+    });
+  });
+
   it("refreshes expired OAuth credentials before returning them", async () => {
     const store = new MemoryConnectionStore();
     const oauthClientConfigs = createOAuthClientConfigs([oauthProvider]);
