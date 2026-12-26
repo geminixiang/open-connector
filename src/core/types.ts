@@ -299,6 +299,7 @@ export interface ProviderDefinition extends ProviderMetadata {
 }
 
 export type OAuthCredential = {
+  verifiedAccount?: VerifiedAccount;
   /** Stored credential kind selected for execution. */
   authType: "oauth2";
   /** OAuth access token sent to provider APIs. */
@@ -316,6 +317,12 @@ export type OAuthCredential = {
   /** Raw token metadata such as provider scope or token type. */
   metadata: Record<string, unknown>;
 };
+
+/** Provider-asserted management identity, never part of the public profile. */
+export interface VerifiedAccount {
+  subject: string;
+  email: string;
+}
 
 /**
  * A credential resolved for action execution.
@@ -428,6 +435,7 @@ export interface RuntimeLogger {
  * Optional metadata returned by provider credential validation.
  */
 export type CredentialValidationResult = {
+  verifiedAccount?: VerifiedAccount;
   /**
    * Provider-side account identity represented by this credential.
    *
