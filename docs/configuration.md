@@ -113,6 +113,15 @@ connections do not require a grant. Create requests may omit the field; updates 
 Because the bootstrap token has no stored policy, its proxy access is controlled by the deployment
 and runtime rules, while its connection access remains unrestricted.
 
+## Experimental Google Cloud registry downloads
+
+This feature is specific to this fork (not upstream), covered by offline synthetic tests only, and not validated against live GAR.
+
+- **OAuth2 (`google_cloud`)**: Use a dedicated, distinct Web client—never a shared Google Workspace grant. Defaults request `openid`, `email`, and `cloud-platform.read-only` with offline access and consent, requiring a verified Google email and `sub`. Grant Google IAM repository reader access separately.
+- **Repository allowlist**: Set nonsecret OAuth client `extra.garRepositories` to one HTTPS root per line with no trailing slash (for example, `https://us-central1-npm.pkg.dev/example-project/private` or `https://us-central1-python.pkg.dev/example-project/private`). Empty or malformed lists deny all registry downloads. The list is re-read on each new request from current config; environment config changes require a restart.
+- **Tenant-scoped runtime grant**: Restrict to a single explicit `allowedConnections` ID, `allowedProxies: ["download:google_cloud"]` only, wildcard `blockedActions` (`*`), and no triggers or connect. Both deployment and runtime must allow the service and download permission.
+- **Endpoint and limits**: `GET` or `HEAD` `/v1/download/google_cloud/{connection}/{registry-host}/{project}/{repository}/{artifact-path}`. No `Range`, JSON proxy, or generic Cloud access. Allows one same-repo npm `307`, 64 MiB tgz/wheel, 8 MiB metadata, and 120 s idle timeout. Verify integrity via trusted lockfiles.
+
 ## Runtime database
 
 The Node runtime uses `OOMOL_CONNECT_DATA_DIR/connect.sqlite` by default and applies SQLite

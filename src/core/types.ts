@@ -559,12 +559,14 @@ export type ProxyExecutionResult =
 export interface ProxyStreamRequest extends Pick<Request, "method" | "headers" | "body" | "signal"> {
   path: string;
   gatewayPath: string;
+  oauthClientExtra?: Readonly<Record<string, string>>;
 }
 
 export interface ProviderProxyExecutor {
   (input: ProxyRequestInput, context: ExecutionContext): Promise<ProxyExecutionResult>;
   prepareDownload?(request: ProxyStreamRequest):
     | 400
+    | 403
     | 413
     | {
         access: "read";

@@ -11,7 +11,13 @@ import { trackTransfer } from "../response-lifecycle.ts";
 import { readRuntimeGrant } from "./auth.ts";
 interface StreamOptions extends Pick<
   IConnectServerOptions,
-  "catalog" | "connections" | "providerLoader" | "providerHttpDispatch" | "network" | "publicOrigin"
+  | "catalog"
+  | "oauthClientConfigs"
+  | "connections"
+  | "providerLoader"
+  | "providerHttpDispatch"
+  | "network"
+  | "publicOrigin"
 > {}
 export function createStreamRoutes(options: StreamOptions, getPolicy: PolicySnapshotProvider): Hono {
   const app = new Hono();
@@ -35,7 +41,8 @@ export function createStreamRoutes(options: StreamOptions, getPolicy: PolicySnap
       } else if (!policy.evaluateProxy(permission).allowed || !policy.evaluateProxy(service).allowed) {
         return c.body(null, 403);
       }
-      if (!options.catalog.providers.some((p) => p.service === service)) return c.body(null, 404);
+      const provider = options.catalog.providers.find((p) => p.service === service);
+      if (!provider) return c.body(null, 404);
       if (!grant.allowedConnections?.includes(connectionId)) return c.body(null, 403);
       const proxy = await options.providerLoader.loadProxyExecutor(service);
       const prepare = kind === "download" ? proxy?.prepareDownload : proxy?.prepareStream;
@@ -56,7 +63,12 @@ export function createStreamRoutes(options: StreamOptions, getPolicy: PolicySnap
       const prefix = `/v1/${kind}/${service}/${encodeURIComponent(connectionId)}`;
       const parsed = new URL(url);
       if (!parsed.pathname.startsWith(prefix + "/") || parsed.pathname === prefix + "/") return c.body(null, 400);
+      const oauthClientExtra =
+        kind === "download" && provider.auth.some((a) => a.type === "oauth2" && a.clientConfigFields?.length)
+          ? (await options.oauthClientConfigs.getSummary(service)).extra
+          : undefined;
       const transfer = prepare({
+        oauthClientExtra,
         method,
         body,
         signal,
