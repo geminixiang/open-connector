@@ -2,7 +2,14 @@ import type { McpToolOptions } from "../mcp-tools.ts";
 import type { ProviderActionHandlerSubset, ProviderRuntimeHandler } from "../provider-executors.ts";
 import type { MetabaseContext } from "./runtime.ts";
 
-import { objectArray, optionalRecord, optionalStringArray, requiredRawString } from "../../core/cast.ts";
+import {
+  objectArray,
+  optionalRawString,
+  optionalRecord,
+  optionalStringArray,
+  requiredRawString,
+  requiredRecord,
+} from "../../core/cast.ts";
 import { callMcpTool, listMcpTools, withMcpToolClient } from "../mcp-tools.ts";
 import {
   providerInputError,
@@ -10,6 +17,7 @@ import {
   requiredInputString,
   runProviderRequest,
 } from "../provider-runtime.ts";
+import { metabaseReadToolNames } from "./mcp-read-tools.ts";
 
 const requestTimeoutMs = 60_000;
 
@@ -70,6 +78,15 @@ function parseLeadingJson(text: string): LeadingJson | undefined {
   return undefined;
 }
 
+async function callMetabaseTool(
+  context: MetabaseContext,
+  toolName: string,
+  toolArguments: Record<string, unknown>,
+): Promise<MetabaseToolOutput> {
+  const result = await callMcpTool({ ...metabaseMcpConnection(context), toolName, arguments: toolArguments });
+  return metabaseToolOutput(result);
+}
+
 function firstLine(text: string | undefined): string | undefined {
   return text?.trim().split("\n", 1)[0] || undefined;
 }
@@ -95,12 +112,20 @@ export const metabaseMcpHandlers: ProviderActionHandlerSubset<"metabase", Provid
     return { tools: tools.filter((tool) => wanted.includes(tool.name)) };
   },
   async call_tool(input, context) {
-    const result = await callMcpTool({
-      ...metabaseMcpConnection(context),
-      toolName: requiredInputString(input.toolName, "toolName"),
-      arguments: optionalRecord(input.arguments) ?? {},
-    });
-    return metabaseToolOutput(result);
+    return callMetabaseTool(
+      context,
+      requiredInputString(input.toolName, "toolName"),
+      optionalRecord(input.arguments) ?? {},
+    );
+  },
+  async call_read_tool(input, context) {
+    const toolName = optionalRawString(input.toolName);
+    if (toolName === undefined || !metabaseReadToolNames.includes(toolName))
+      throw providerInputError(`toolName must be one of: ${metabaseReadToolNames.join(", ")}`);
+    return callMetabaseTool(context, toolName, optionalRecord(input.arguments) ?? {});
+  },
+  async execute_sql(input, context) {
+    return callMetabaseTool(context, "execute_sql", requiredRecord(input.arguments, "arguments", providerInputError));
   },
   async list_mcp_resources(_input, context) {
     const resources = await runProviderRequest(

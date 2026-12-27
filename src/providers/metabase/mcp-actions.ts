@@ -2,6 +2,14 @@ import type { ProviderActionDefinition } from "../../core/provider-definition.ts
 
 import { s } from "../../core/json-schema.ts";
 import { defineProviderAction } from "../../core/provider-definition.ts";
+import { metabaseReadToolNames } from "./mcp-read-tools.ts";
+
+const toolResultSchema = s.requiredObject("Native tool result.", {
+  result: s.unknown(
+    "structuredContent when present, otherwise the leading JSON of the text content, otherwise the text.",
+  ),
+  notes: s.optional(s.string("Guidance text Metabase appended after the JSON, such as paging hints.")),
+});
 
 export const metabaseMcpActions: ProviderActionDefinition[] = [
   defineProviderAction("metabase", {
@@ -47,12 +55,34 @@ export const metabaseMcpActions: ProviderActionDefinition[] = [
       },
       { optional: ["arguments"] },
     ),
-    outputSchema: s.requiredObject("Native tool result.", {
-      result: s.unknown(
-        "structuredContent when present, otherwise the leading JSON of the text content, otherwise the text.",
-      ),
-      notes: s.optional(s.string("Guidance text Metabase appended after the JSON, such as paging hints.")),
+    outputSchema: toolResultSchema,
+  }),
+  defineProviderAction("metabase", {
+    name: "call_read_tool",
+    operationType: "read",
+    description:
+      "Call one of a fixed set of read-only native Metabase MCP tools with JSON arguments matching the inputSchema returned by list_tools with toolNames. The set is fixed here and does not follow the instance's tool annotations; any other tool name is rejected before a request is sent. Arguments are passed unchanged and not inspected. execute_query takes structured queries only: Metabase itself rejects native SQL in it at any depth and in query handles. run_saved_question, and execute_query over a saved question, run that question's stored query, which may be native SQL its author wrote.",
+    followUpActions: ["metabase.list_tools"],
+    inputSchema: s.object(
+      "One read-only native tool invocation.",
+      {
+        toolName: s.stringEnum("Exact name of the read-only tool to call.", metabaseReadToolNames),
+        arguments: s.looseObject("JSON arguments matching the tool's inputSchema; passed unchanged."),
+      },
+      { optional: ["arguments"] },
+    ),
+    outputSchema: toolResultSchema,
+  }),
+  defineProviderAction("metabase", {
+    name: "execute_sql",
+    operationType: "destructive",
+    description:
+      "Run raw SQL through the native Metabase MCP execute_sql tool with JSON arguments matching its inputSchema returned by list_tools with toolNames, such as database_id and sql. The SQL is sent unchanged and runs verbatim against the database as the API key's user. Whether it is read-only depends on the database account Metabase connects with, so it can change or delete data; confirm writes first.",
+    followUpActions: ["metabase.list_tools"],
+    inputSchema: s.requiredObject("One execute_sql invocation.", {
+      arguments: s.looseObject("JSON arguments matching the execute_sql inputSchema; passed unchanged."),
     }),
+    outputSchema: toolResultSchema,
   }),
   defineProviderAction("metabase", {
     name: "list_mcp_resources",
