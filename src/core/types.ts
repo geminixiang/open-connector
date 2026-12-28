@@ -565,6 +565,7 @@ export type ProxyExecutionResult =
 
 export interface ProviderDownloadRequest extends Pick<Request, "method" | "headers" | "body" | "signal"> {
   path: string;
+  oauthClientExtra?: Readonly<Record<string, string>>;
 }
 
 export interface ProviderProxyExecutor {

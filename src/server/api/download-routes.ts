@@ -1,6 +1,7 @@
 import type { CatalogStore } from "../../catalog-store.ts";
 import type { ConnectionService } from "../../connection-service.ts";
 import type { RuntimeExecutionOptions } from "../../core/runtime-execution.ts";
+import type { OAuthClientConfigService } from "../../oauth/oauth-client-config-service.ts";
 import type { IProviderLoader } from "../../providers/provider-loader.ts";
 import type { PolicySnapshotProvider } from "./policy-snapshot.ts";
 
@@ -17,6 +18,7 @@ interface DownloadOptions extends RuntimeExecutionOptions {
   catalog: CatalogStore;
   connections: ConnectionService;
   providerLoader: IProviderLoader;
+  oauthClientConfigs: OAuthClientConfigService;
 }
 
 export function createDownloadRoutes(options: DownloadOptions, getPolicy: PolicySnapshotProvider): Hono {
@@ -28,7 +30,8 @@ export function createDownloadRoutes(options: DownloadOptions, getPolicy: Policy
     if (!grant?.allowedConnections?.includes(connectionId)) return c.body(null, 403);
     const policy = await getPolicy(c);
     if (!policy.allowsDownload(service)) return c.body(null, 403);
-    if (!options.catalog.providers.some((p) => p.service === service)) return c.body(null, 404);
+    const provider = options.catalog.providers.find((p) => p.service === service);
+    if (!provider) return c.body(null, 404);
     const proxy = await options.providerLoader.loadProxyExecutor(service);
     const prepare = proxy?.prepareDownload;
     if (!prepare) return c.body(null, 404);
@@ -45,7 +48,11 @@ export function createDownloadRoutes(options: DownloadOptions, getPolicy: Policy
     const prefix = `/v1/download/${service}/${encodeURIComponent(connectionId)}/`;
     const parsed = new URL(url);
     if (!parsed.pathname.startsWith(prefix) || parsed.pathname === prefix) return c.body(null, 400);
+    const oauthClientExtra = provider.auth.some((auth) => auth.type === "oauth2" && auth.clientConfigFields?.length)
+      ? (await options.oauthClientConfigs.getSummary(service)).extra
+      : undefined;
     const transfer = prepare({
+      oauthClientExtra,
       method,
       body,
       signal,

@@ -1,14 +1,15 @@
 import type { VerifiedAccount } from "../core/types.ts";
-import type { CustomProvider } from "../provider.ts";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { writeFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { s } from "../core/json-schema.ts";
 import { defineProviderAction } from "../core/provider-definition.ts";
+import { provider } from "../providers/google_cloud/definition.ts";
+import { credentialValidators } from "../providers/google_cloud/oauth.ts";
 import { createConnectorRuntime } from "./connector-runtime.ts";
 
 const service = "google_cloud";
@@ -16,44 +17,6 @@ const scope = "tenant-a";
 const publicOrigin = "https://host.example";
 const admin = "fixture-admin";
 const account = { subject: "cloud-subject", email: "private@example.invalid" };
-const read = defineProviderAction(service, {
-  name: "read",
-  description: "Read a fixture.",
-  operationType: "read",
-  inputSchema: s.object("Input", {}),
-  outputSchema: s.object("Output", {}),
-});
-
-function cloudProvider(verifiedAccount?: VerifiedAccount): CustomProvider {
-  return {
-    definition: {
-      service,
-      displayName: "Cloud fixture",
-      categories: ["Developer Tools"],
-      authTypes: ["oauth2"],
-      auth: [
-        {
-          type: "oauth2",
-          authorizationUrl: "https://auth.example/authorize",
-          tokenUrl: "https://auth.example/token",
-          scopes: ["openid"],
-          tokenEndpointAuthMethod: "client_secret_post",
-        },
-      ],
-      actions: [read],
-    },
-    load: async () => ({
-      executors: { [read.id]: async () => ({ ok: true, output: {} }) },
-      credentialValidators: {
-        oauth2: async () => ({
-          profile: { accountId: account.subject, displayName: "Cloud account" },
-          verifiedAccount,
-        }),
-      },
-    }),
-  };
-}
-
 function expectPrivate(value: unknown) {
   const serialized = JSON.stringify(value);
   expect(serialized).not.toContain(account.email);
@@ -65,6 +28,21 @@ async function connect(proof?: VerifiedAccount, metadata: Record<string, unknown
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const catalogDir = join(root, "catalog");
   await mkdir(catalogDir);
+  const visibleAction = defineProviderAction(service, {
+    name: "read",
+    description: "Exercise MCP connection visibility.",
+    operationType: "read",
+    inputSchema: s.object("Input", {}),
+    outputSchema: s.object("Output", {}),
+  });
+  await writeFile(join(catalogDir, `${service}.json`), JSON.stringify({ ...provider, actions: [visibleAction] }));
+  const validator = vi.spyOn(credentialValidators, "oauth2").mockResolvedValue({
+    profile: { accountId: account.subject, displayName: "Google Cloud account" },
+    verifiedAccount: proof,
+  });
+  onTestFinished(() => {
+    validator.mockRestore();
+  });
   const runtime = await createConnectorRuntime({
     publicOrigin,
     adminToken: admin,
@@ -72,7 +50,6 @@ async function connect(proof?: VerifiedAccount, metadata: Record<string, unknown
     encryptionKey: "fixture-encryption-key",
     dataDir: join(root, "state"),
     assets: { catalogDir, migrationDirectory: resolve(import.meta.dirname, "../../migrations") },
-    customProviders: [cloudProvider(proof)],
   });
   onTestFinished(() => runtime.close());
   vi.stubGlobal(
@@ -173,7 +150,7 @@ it("reveals the verified email only to an admin bearer reading the connection by
   const connections = await client.callTool({ name: "list_connections", arguments: { service } });
   expect(connections.structuredContent).toMatchObject({
     ok: true,
-    data: [{ connectionName: data.alias, accountLabel: "Cloud account" }],
+    data: [{ connectionName: data.alias, accountLabel: "Google Cloud account" }],
   });
   expectPrivate(connections);
 });
