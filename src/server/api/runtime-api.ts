@@ -381,6 +381,14 @@ export function serializeManagedConnection(connection: ManagedConnectionSummary)
   };
 }
 
+export function serializeAdminConnectionDetail(
+  connection: ManagedConnectionSummary,
+  verifiedEmail?: string,
+): ReturnType<typeof serializeManagedConnection> & { verifiedEmail?: string } {
+  const detail = serializeManagedConnection(connection);
+  return verifiedEmail ? { ...detail, verifiedEmail } : detail;
+}
+
 export function connectionManagementFailure(error: { code: string; message: string }): RuntimeFailureInput {
   const errorCode =
     error.code === "connection_not_found"

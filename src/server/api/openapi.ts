@@ -546,7 +546,7 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
         tags: ["Proxy"],
         summary: "Stream a provider-defined download",
         description:
-          "The final path spans one or more segments on the provider. HEAD returns only headers. Requires a scoped token with the explicit local connection ID and the exact `download:<service>` permission. This permission does not grant access to the JSON proxy. This does not provide an arbitrary URL fetcher.",
+          "The final path spans one or more segments on the provider. HEAD returns only headers. Requires a scoped token with the explicit local connection ID and the exact `download:<service>` permission. This permission does not grant access to the JSON proxy. Range and conditional support depend on the provider. google_cloud rejects Range and ignores conditional headers. All payloads are served as binary, not as a pip index.",
         parameters: ["Range", "If-None-Match", "If-Modified-Since"].map((name) => ({
           in: "header",
           name,

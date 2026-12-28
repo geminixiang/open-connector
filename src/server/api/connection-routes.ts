@@ -16,6 +16,7 @@ import { hasAdminBearer, readRuntimeGrant } from "./auth.ts";
 import { readJsonBody, HttpRequestError } from "./http-utils.ts";
 import {
   connectionManagementFailure,
+  serializeAdminConnectionDetail,
   serializeManagedConnection,
   writeRuntimeSuccess,
   writeRuntimeFailure,
@@ -89,7 +90,7 @@ export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: Co
         withinOf(context),
       );
       context.header("Cache-Control", "private, no-store");
-      return writeRuntimeSuccess(context, { ...serializeManagedConnection(managed), verifiedEmail });
+      return writeRuntimeSuccess(context, serializeAdminConnectionDetail(managed, verifiedEmail));
     }
     const managed = await connections.getManagedConnection(context.req.param("appId"), withinOf(context));
     return writeRuntimeSuccess(context, serializeManagedConnection(managed));

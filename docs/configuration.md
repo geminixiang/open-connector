@@ -126,6 +126,10 @@ Validated with offline synthetic tests only, not live Artifact Registry.
 - **Tenant-scoped runtime grant**: Restrict to a single explicit `allowedConnections` ID, `allowedProxies: ["download:google_cloud"]` only, wildcard `blockedActions` (`*`), and no triggers or connect. Both deployment and runtime must allow the service and download permission.
 - **Endpoint and limits**: `GET` or `HEAD` `/v1/download/google_cloud/{connection}/{registry-host}/{project}/{repository}/{artifact-path}`. No `Range`, JSON proxy, or generic Cloud access. Allows one same-repo npm `307`, 64 MiB tgz/wheel, 8 MiB metadata, and 120 s idle timeout. Verify integrity via trusted lockfiles.
 
+## Metabase team reads
+
+Use a read-only database account even when granting only `metabase.call_read_tool`: saved questions can run stored SQL. Bind each team to a dedicated, least-privilege key. Neither generic `metabase.call_tool` nor raw `metabase.execute_sql` is needed for the fixed read list.
+
 ## Runtime database
 
 The Node runtime uses `OOMOL_CONNECT_DATA_DIR/connect.sqlite` by default and applies SQLite
