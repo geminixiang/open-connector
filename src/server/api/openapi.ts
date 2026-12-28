@@ -288,6 +288,12 @@ const runtimeConnectionProperties: Record<string, JsonSchema> = {
 export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): OpenApiDocument {
   const concreteAction = options.action;
   const runPath = createRunPath();
+  const expectedAccountHeader = {
+    in: "header",
+    name: "X-OO-Connector-Expected-Account",
+    description: "Confirmed providerAccountId for local comparison at dispatch. Never forwarded upstream.",
+    schema: { type: "string", minLength: 1 },
+  };
   if (concreteAction) {
     runPath.post = createConcreteRunOperation(concreteAction);
   }
@@ -535,6 +541,25 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
     "/api/files/{fileId}": createTransitFilePath(),
     "/v1/actions/{actionId}": runPath,
     "/v1/proxy/{service}": createProxyPath(),
+    "/v1/read/{service}/{connection}/{path}": {
+      parameters: ["service", "connection", "path"].map((name) => ({
+        in: "path",
+        name,
+        required: true,
+        schema: { type: "string" },
+      })),
+      get: {
+        tags: ["Proxy"],
+        summary: "Read a provider-defined JSON object",
+        parameters: [{ ...expectedAccountHeader, required: true }],
+        description:
+          "Requires a scoped token granting the explicit local connection ID and exact `read:<service>` permission. No query, request body, HEAD, generic proxy access or download access. The provider validates the path and returns only the approved fields.",
+        responses: {
+          200: jsonResponse({ type: "object" }),
+          default: { description: "Invalid request, permission denied, unsupported provider or read failure" },
+        },
+      },
+    },
     "/v1/download/{service}/{connection}/{path}": {
       parameters: ["service", "connection", "path"].map((name) => ({
         in: "path",
@@ -547,11 +572,14 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
         summary: "Stream a provider-defined download",
         description:
           "The final path spans one or more segments on the provider. HEAD returns only headers. Requires a scoped token with the explicit local connection ID and the exact `download:<service>` permission. This permission does not grant access to the JSON proxy. Range and conditional support depend on the provider. google_cloud rejects Range and ignores conditional headers. All payloads are served as binary, not as a pip index.",
-        parameters: ["Range", "If-None-Match", "If-Modified-Since"].map((name) => ({
-          in: "header",
-          name,
-          schema: { type: "string" },
-        })),
+        parameters: [
+          expectedAccountHeader,
+          ...["Range", "If-None-Match", "If-Modified-Since"].map((name) => ({
+            in: "header",
+            name,
+            schema: { type: "string" },
+          })),
+        ],
         responses: {
           200: {
             description: "File",

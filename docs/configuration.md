@@ -117,12 +117,24 @@ and runtime rules, while its connection access remains unrestricted.
 
 [Git Smart HTTP](runtime-api.md#git-smart-http) requires explicit repository grants in the token's `allowedGit` array. Existing tokens start with no Git access. Deployment and runtime policy use operation names in `allowedGit` and `blockedGit`. Each nonempty allowlist must match the requested operation and any block takes precedence. A token's write grant includes read, while the operation filters evaluate `github.read` and `github.write` independently.
 
-## Experimental Google Cloud registry downloads
+## Experimental Google Cloud registry access
 
 Validated with offline synthetic tests only, not live Artifact Registry.
 
 - **OAuth2 (`google_cloud`)**: Use a dedicated, distinct Web client—never a shared Google Workspace grant. Defaults request `openid`, `email`, and `cloud-platform.read-only` with offline access and consent, requiring a verified Google email and `sub`. Grant Google IAM repository reader access separately.
-- **Repository allowlist**: Set nonsecret OAuth client `extra.garRepositories` to one HTTPS root per line with no trailing slash (for example, `https://us-central1-npm.pkg.dev/example-project/private` or `https://us-central1-python.pkg.dev/example-project/private`). Empty or malformed lists deny all registry downloads. The list is re-read on each new request from current config; environment config changes require a restart.
+- **Independent repository lists**: Set the nonsecret OAuth client fields below to one HTTPS root per line with no trailing slash (for example, `https://us-central1-npm.pkg.dev/example-project/private` or `https://us-central1-python.pkg.dev/example-project/private`). Each empty or malformed list denies all requests for its operation. The lists are re-read on each new request from current config; environment config changes require a restart.
+
+### Repository metadata reads
+
+- Send `X-OO-Connector-Expected-Account` with the confirmed Google `sub` (`providerAccountId`), not the email or display name. A missing or different subject returns 403 before registry dispatch, even if the same connection ID now has a verified account with the same email.
+- Set `extra.garReadRepositories`. The current OAuth client ID must match the connection's original client ID. This does not enable downloads.
+- Use a tenant-scoped runtime token with `allowedConnections: ["<connection-id>"]`, `allowedProxies: ["read:google_cloud"]`, `blockedActions: ["*"]`, `allowConnect: false` and no trigger or Git grants. Deployment and runtime proxy rules must permit both `google_cloud` and `read:google_cloud`.
+- `GET /v1/read/google_cloud/{connection}/projects/{project}/locations/{location}/repositories/{repository}` returns only the exact resource `name` and `format` (`NPM` or `PYTHON`, matching a listed root). No query, body, `HEAD`, `Range` or redirect. The upstream response must be JSON within 64 KiB; the request has a 30 s provider timeout. No package listing or arbitrary Cloud API access.
+
+### Artifact downloads
+
+- **Account pin**: Send `X-OO-Connector-Expected-Account` as above to reject a changed subject. Existing download clients can omit it.
+- **Repository allowlist**: Set `extra.garRepositories`. This does not enable repository metadata reads.
 - **Tenant-scoped runtime grant**: Restrict to a single explicit `allowedConnections` ID, `allowedProxies: ["download:google_cloud"]` only, wildcard `blockedActions` (`*`), and no triggers or connect. Both deployment and runtime must allow the service and download permission.
 - **Endpoint and limits**: `GET` or `HEAD` `/v1/download/google_cloud/{connection}/{registry-host}/{project}/{repository}/{artifact-path}`. No `Range`, JSON proxy, or generic Cloud access. Allows one same-repo npm `307`, 64 MiB tgz/wheel, 8 MiB metadata, and 120 s idle timeout. Verify integrity via trusted lockfiles.
 

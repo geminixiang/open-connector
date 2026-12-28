@@ -565,18 +565,19 @@ export type ProxyExecutionResult =
 
 export interface ProviderDownloadRequest extends Pick<Request, "method" | "headers" | "body" | "signal"> {
   path: string;
+  /** Caller-confirmed account pin for local comparison only. Never send it upstream. */
+  expectedAccount?: string;
   oauthClientExtra?: Readonly<Record<string, string>>;
+  oauthClientId?: string;
 }
+
+type PreparedTransfer<T> = 400 | 403 | 413 | { send(context: ExecutionContext): Promise<T> };
 
 export interface ProviderProxyExecutor {
   (input: ProxyRequestInput, context: ExecutionContext): Promise<ProxyExecutionResult>;
-  prepareDownload?(request: ProviderDownloadRequest):
-    | 400
-    | 403
-    | 413
-    | {
-        send(context: ExecutionContext): Promise<Response>;
-      };
+  prepareDownload?(request: ProviderDownloadRequest): PreparedTransfer<Response>;
+  /** Validate a provider-defined GET before credential resolution; return only the public projection. */
+  prepareRead?(request: ProviderDownloadRequest): PreparedTransfer<Record<string, unknown>>;
 }
 
 /**

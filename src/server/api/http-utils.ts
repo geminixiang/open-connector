@@ -143,3 +143,9 @@ export function readConnectionName(context: Context, body?: Record<string, unkno
     optionalString(context.req.query("alias"))
   );
 }
+
+export function loggableRequestPath(path: string): string {
+  if (path.startsWith("/v1/read/")) return "/v1/read/:service/:connection/*";
+  if (path.startsWith("/v1/download/")) return "/v1/download/:service/:connection/*";
+  return path.startsWith("/api/files/") ? "/api/files/:fileId" : path;
+}

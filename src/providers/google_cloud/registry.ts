@@ -6,7 +6,7 @@ interface Artifact {
   kind: "metadata" | "simple" | "wheel" | "tgz";
 }
 const repositoryRoot =
-  /^https:\/\/([a-z][a-z0-9-]{0,39}-(npm|python)\.pkg\.dev)\/([a-z][a-z0-9-]{4,28}[a-z0-9])\/([a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z])$/;
+  /^https:\/\/([a-z][a-z0-9-]{0,39})-(npm|python)\.pkg\.dev\/([a-z][a-z0-9-]{4,28}[a-z0-9])\/([a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z])$/;
 function classify(format: string, resource: string): Artifact["kind"] | undefined {
   if (format === "python") {
     if (/^simple\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/.test(resource)) return "simple";
@@ -28,20 +28,37 @@ export function parseArtifactPath(path: string): Artifact | undefined {
   if (!kind) return;
   return { origin, repository, path: path.slice(host.length + 1), kind };
 }
+function repositoryRoots(value: string | undefined): RegExpExecArray[] {
+  const roots: RegExpExecArray[] = [];
+  for (const line of value?.split(/\r?\n/) ?? []) {
+    const entry = line.trim();
+    if (!entry) continue;
+    const root = repositoryRoot.exec(entry);
+    if (!root) return [];
+    roots.push(root);
+  }
+  return roots;
+}
 export function allowsRepository(
   request: Pick<ProviderDownloadRequest, "oauthClientExtra">,
   repository: string,
 ): boolean {
-  const entries = request.oauthClientExtra?.garRepositories
-    ?.split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return !!entries && entries.includes(repository) && entries.every((entry) => repositoryRoot.test(entry));
+  return repositoryRoots(request.oauthClientExtra?.garRepositories).some(([entry]) => entry === repository);
+}
+
+/** Only configured roots can supply an upstream resource name and its expected formats. */
+export function repositoryFormats(path: string, roots: string | undefined): string[] {
+  return repositoryRoots(roots)
+    .filter(
+      ([, location, , project, repository]) =>
+        path === `/projects/${project}/locations/${location}/repositories/${repository}`,
+    )
+    .map(([, , format]) => format.toUpperCase());
 }
 export function approvedRedirect(repository: string, location: string): string | undefined {
   const root = repositoryRoot.exec(repository);
   if (!root || root[2] !== "npm") return;
-  const origin = "https://" + root[1];
+  const origin = `https://${root[1]}-npm.pkg.dev`;
   const prefix = `/artifacts-downloads/namespaces/${root[3]}/repositories/${root[4]}/downloads/`;
   const path = location.startsWith(origin) ? location.slice(origin.length) : location;
   if (!path.startsWith(prefix) || !/^[a-zA-Z0-9_-]{1,256}$/.test(path.slice(prefix.length))) return;

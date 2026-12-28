@@ -1,4 +1,4 @@
-import type { ExecutionContext, ProviderProxyExecutor } from "../../core/types.ts";
+import type { ExecutionContext, ProviderDownloadRequest, ProviderProxyExecutor } from "../../core/types.ts";
 
 import { verifiedCloudAccount } from "../../oauth/verified-account.ts";
 import { createProviderFetch, providerResponseError } from "../provider-runtime.ts";
@@ -14,12 +14,12 @@ const mime: Record<Artifact["kind"], string[]> = {
 const transport = createProviderFetch();
 
 export const prepareDownload: NonNullable<ProviderProxyExecutor["prepareDownload"]> = (request) => {
-  const { method, signal, headers, body } = request;
+  const { method, headers, body } = request;
   if ((method !== "GET" && method !== "HEAD") || body || headers.has("range")) return 400;
   const artifact = parseArtifactPath(request.path);
   if (!artifact) return 400;
   if (!allowsRepository(request, artifact.repository)) return 403;
-  return { send: (context) => download(artifact, method, signal, context) };
+  return { send: (context) => download(artifact, request, context) };
 };
 
 async function requestArtifact(artifact: Artifact, init: RequestInit): Promise<Response> {
@@ -34,8 +34,7 @@ async function requestArtifact(artifact: Artifact, init: RequestInit): Promise<R
 
 async function download(
   artifact: Artifact,
-  method: string,
-  caller: AbortSignal,
+  { method, signal: caller, expectedAccount }: ProviderDownloadRequest,
   context: ExecutionContext,
 ): Promise<Response> {
   const idle = new AbortController();
@@ -46,6 +45,7 @@ async function download(
   if (
     credential?.authType !== "oauth2" ||
     !credential.accessToken?.trim() ||
+    (expectedAccount !== undefined && credential.profile.accountId !== expectedAccount) ||
     !verifiedCloudAccount(credential.profile.accountId, credential.verifiedAccount)
   )
     return new Response(null, { status: 403 });

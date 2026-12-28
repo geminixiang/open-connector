@@ -23,85 +23,92 @@ interface DownloadOptions extends RuntimeExecutionOptions {
 
 export function createDownloadRoutes(options: DownloadOptions, getPolicy: PolicySnapshotProvider): Hono {
   const app = new Hono();
-  app.get("/download/:service/:connection/*", async (c) => {
-    const { service, connection: connectionId } = c.req.param();
-    if (!service || !connectionId) return c.body(null, 404);
-    const grant = readRuntimeGrant(c);
-    if (!grant?.allowedConnections?.includes(connectionId)) return c.body(null, 403);
-    const policy = await getPolicy(c);
-    if (!policy.allowsDownload(service)) return c.body(null, 403);
-    const provider = options.catalog.providers.find((p) => p.service === service);
-    if (!provider) return c.body(null, 404);
-    const proxy = await options.providerLoader.loadProxyExecutor(service);
-    const prepare = proxy?.prepareDownload;
-    if (!prepare) return c.body(null, 404);
-    // Hono routes HEAD through GET but preserves the original Request method.
-    const { method, url, body, signal } = c.req.raw;
-    if (body || c.req.header("transfer-encoding") !== undefined || (c.req.header("content-length") ?? "0") !== "0") {
-      return c.body(null, 400);
-    }
-    const headers = new Headers();
-    for (const name of ["range", "if-none-match", "if-modified-since"]) {
-      const value = c.req.header(name);
-      if (value !== undefined) headers.set(name, value);
-    }
-    const prefix = `/v1/download/${service}/${encodeURIComponent(connectionId)}/`;
-    const parsed = new URL(url);
-    if (!parsed.pathname.startsWith(prefix) || parsed.pathname === prefix) return c.body(null, 400);
-    const oauthClientExtra = provider.auth.some((auth) => auth.type === "oauth2" && auth.clientConfigFields?.length)
-      ? (await options.oauthClientConfigs.getSummary(service)).extra
-      : undefined;
-    const transfer = prepare({
-      oauthClientExtra,
-      method,
-      body,
-      signal,
-      headers,
-      path: parsed.pathname.slice(prefix.length - 1) + parsed.search,
-    });
-    if (typeof transfer === "number") return c.body(null, transfer);
-    if (signal.aborted) return c.body(null, 400);
-    try {
-      return await withRuntimeExecution(options, { operation: "proxy", service, connectionId }, async () => {
-        if (!(await options.connections.getConnectionSummary(service, undefined, connectionId, policy.within)))
-          return c.body(null, 404);
-        const selected = await resolveExecutionTarget({
-          connections: options.connections,
-          service,
-          connectionId,
-          policy,
-          operation: "proxy",
-          signal,
-        });
-        if (selected.kind !== "local") return c.body(null, 501);
-        const response = await transfer.send({ getCredential: selected.getCredential, signal });
-        return trackTransfer(await downloadResponse(response, method));
+  for (const kind of ["download", "read"] as const) {
+    app.get(`/${kind}/:service/:connection/*`, async (c) => {
+      const { service, connection: connectionId } = c.req.param();
+      if (!service || !connectionId) return c.body(null, 404);
+      const grant = readRuntimeGrant(c);
+      if (!grant?.allowedConnections?.includes(connectionId)) return c.body(null, 403);
+      const policy = await getPolicy(c);
+      if (!policy.allowsScopedProxy(kind, service)) return c.body(null, 403);
+      const provider = options.catalog.providers.find((p) => p.service === service);
+      if (!provider) return c.body(null, 404);
+      const proxy = await options.providerLoader.loadProxyExecutor(service);
+      const prepare = kind === "read" ? proxy?.prepareRead : proxy?.prepareDownload;
+      if (!prepare) return c.body(null, 404);
+      // Hono routes HEAD through GET but preserves the original Request method.
+      const { method, url, body, signal } = c.req.raw;
+      if (kind === "read" && (method !== "GET" || url.includes("?") || url.includes("#"))) return c.body(null, 400);
+      if (body || c.req.header("transfer-encoding") !== undefined || (c.req.header("content-length") ?? "0") !== "0") {
+        return c.body(null, 400);
+      }
+      const headers = new Headers();
+      for (const name of ["range", "if-none-match", "if-modified-since"]) {
+        const value = c.req.header(name);
+        if (value !== undefined) headers.set(name, value);
+      }
+      const prefix = `/v1/${kind}/${service}/${encodeURIComponent(connectionId)}/`;
+      const parsed = new URL(url);
+      if (!parsed.pathname.startsWith(prefix) || parsed.pathname === prefix) return c.body(null, 400);
+      const oauthClient = provider.auth.some((auth) => auth.type === "oauth2" && auth.clientConfigFields?.length)
+        ? await options.oauthClientConfigs.getSummary(service)
+        : undefined;
+      const transfer = prepare({
+        expectedAccount: c.req.header("X-OO-Connector-Expected-Account"),
+        oauthClientExtra: oauthClient?.extra,
+        oauthClientId: oauthClient?.clientId ?? undefined,
+        method,
+        body,
+        signal,
+        headers,
+        path: parsed.pathname.slice(prefix.length - 1) + parsed.search,
       });
-    } catch (error) {
-      if (error instanceof ProviderDispatchRequestError) throw error;
+      if (typeof transfer === "number") return c.body(null, transfer);
       if (signal.aborted) return c.body(null, 400);
-      if (
-        error instanceof ProviderRequestError &&
-        Number.isInteger(error.status) &&
-        error.status >= 400 &&
-        error.status < 500
-      )
-        return new Response(null, { status: error.status });
-      if (
-        (error instanceof ConnectionError && error.code === "connection_not_found") ||
-        (error instanceof ExecutionError && error.kind === "not_found")
-      )
-        return c.body(null, 404);
-      if (
-        error instanceof ExecutionError &&
-        (error.code === "oauth_reauth_required" || error.code === "oauth_token_expired")
-      )
-        return c.body(null, 401);
-      if (error instanceof ExecutionError && error.kind === "forbidden") return c.body(null, 403);
-      if (error instanceof ExecutionError && error.code === "proxy_not_supported") return c.body(null, 501);
-      return c.body(null, 502);
-    }
-  });
+      try {
+        return await withRuntimeExecution(options, { operation: "proxy", service, connectionId }, async () => {
+          if (!(await options.connections.getConnectionSummary(service, undefined, connectionId, policy.within)))
+            return c.body(null, 404);
+          const selected = await resolveExecutionTarget({
+            connections: options.connections,
+            service,
+            connectionId,
+            policy,
+            operation: "proxy",
+            signal,
+          });
+          if (selected.kind !== "local") return c.body(null, 501);
+          const response = await transfer.send({ getCredential: selected.getCredential, signal });
+          if (kind === "read") return Response.json(response, { headers: { "x-content-type-options": "nosniff" } });
+          if (!(response instanceof Response)) return c.body(null, 502);
+          return trackTransfer(await downloadResponse(response, method));
+        });
+      } catch (error) {
+        if (error instanceof ProviderDispatchRequestError) throw error;
+        if (signal.aborted) return c.body(null, 400);
+        if (
+          error instanceof ProviderRequestError &&
+          Number.isInteger(error.status) &&
+          error.status >= 400 &&
+          (error.status < 500 || (kind === "read" && error.status === 504))
+        )
+          return new Response(null, { status: error.status });
+        if (
+          (error instanceof ConnectionError && error.code === "connection_not_found") ||
+          (error instanceof ExecutionError && error.kind === "not_found")
+        )
+          return c.body(null, 404);
+        if (
+          error instanceof ExecutionError &&
+          (error.code === "oauth_reauth_required" || error.code === "oauth_token_expired")
+        )
+          return c.body(null, 401);
+        if (error instanceof ExecutionError && error.kind === "forbidden") return c.body(null, 403);
+        if (error instanceof ExecutionError && error.code === "proxy_not_supported") return c.body(null, 501);
+        return c.body(null, 502);
+      }
+    });
+  }
   return app;
 }
 

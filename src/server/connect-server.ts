@@ -50,7 +50,7 @@ import { createDocsRoutes, loadDocsHandler } from "./api/docs-routes.ts";
 import { createDownloadRoutes } from "./api/download-routes.ts";
 import { createEventVerificationRoutes } from "./api/event-verification-routes.ts";
 import { createGitRoutes } from "./api/git-routes.ts";
-import { HttpRequestError, internalError, jsonError, notFound } from "./api/http-utils.ts";
+import { HttpRequestError, internalError, jsonError, loggableRequestPath, notFound } from "./api/http-utils.ts";
 import { createMarketplaceRoutes } from "./api/marketplace-routes.ts";
 import { createMcpRoutes, loadMcpModule } from "./api/mcp-routes.ts";
 import { createOAuthClientRoutes } from "./api/oauth-client-routes.ts";
@@ -487,9 +487,4 @@ export class ConnectServer {
 
     return app;
   }
-}
-
-function loggableRequestPath(path: string): string {
-  if (path.startsWith("/v1/download/")) return "/v1/download/:service/:connection/*";
-  return path.startsWith("/api/files/") ? "/api/files/:fileId" : path;
 }

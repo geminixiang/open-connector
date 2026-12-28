@@ -70,6 +70,32 @@ describe("ActionPolicyService", () => {
     expect(new ActionPolicyService().createSnapshot().evaluateProxy("github")).toEqual({ allowed: true, checks: [] });
   });
 
+  it("requires an exact scoped read grant and both host layers, independent of other grants", () => {
+    const service = "example";
+    const read = `read:${service}`;
+    const token = {
+      allowedActions: [],
+      blockedActions: [],
+      scope: "alice",
+      allowedProxies: [read, `download:${service}`],
+    };
+    const policy = new ActionPolicyService();
+    const snapshot = policy.createSnapshot(undefined, token);
+    expect(snapshot.allowsScopedProxy("read", service)).toBe(true);
+    expect(snapshot.allowsScopedProxy("download", service)).toBe(true);
+    expect(snapshot.evaluateProxy(service).allowed).toBe(false);
+    expect(policy.createSnapshot(undefined, { ...token, scope: undefined }).allowsScopedProxy("read", service)).toBe(
+      false,
+    );
+    for (const pattern of [service, read]) {
+      const rules = { ...emptyPolicyRules(), blockedProxies: [pattern] };
+      expect(policy.createSnapshot(rules, token).allowsScopedProxy("read", service)).toBe(false);
+      expect(new ActionPolicyService(rules).createSnapshot(undefined, token).allowsScopedProxy("read", service)).toBe(
+        false,
+      );
+    }
+  });
+
   it("ignores action policy when evaluating proxies", () => {
     expect(
       new ActionPolicyService({ allowedActions: ["github.get_current_user"] }).createSnapshot().evaluateProxy("github"),

@@ -668,10 +668,23 @@ by age.
 - `GET /v1/apps/services/:service`
 - `GET /v1/apps/authenticated`
 - `POST /v1/proxy/:service`
+- `GET /v1/read/:service/:connection/:path`
+- `GET` or `HEAD /v1/download/:service/:connection/:path`
 - [Git Smart HTTP](#git-smart-http) under `/v1/git/:service/:connectionId/:repository.git`
 
 `GET /v1/apps/authenticated` checks the repeated `service` query values and returns the authenticated
 service IDs from that candidate set. It returns an empty list when no candidates are supplied.
+
+Provider-defined reads and downloads require a scoped token with an explicit local connection ID and
+the exact `read:<service>` or `download:<service>` grant in `allowedProxies`, respectively. A token
+with just `*` or the service name does not qualify. These grants do not enable each other or the
+JSON proxy. `:path` can span multiple segments. Reads accept no query or request body and return a
+JSON object directly, not the action envelope. Downloads return binary data.
+
+For `google_cloud`, supply the confirmed `providerAccountId` in `X-OO-Connector-Expected-Account`
+(required for reads, optional for downloads). The provider compares it exactly against the verified
+subject at dispatch. The header is not forwarded to Google or logged. See [Google Cloud
+registry access](configuration.md#experimental-google-cloud-registry-access) for supported paths and limits.
 
 `POST /v1/proxy/:service` proxies one provider API request when that provider has a registered or
 provider-specific local proxy executor. Providers without a proxy executor return `proxy_not_supported`.

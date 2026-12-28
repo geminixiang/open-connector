@@ -6,6 +6,7 @@ import type { Context } from "hono";
 import { emptyPolicyRules } from "../../core/action-policy.ts";
 import { measureExecutionPhase } from "../../core/execution-timing.ts";
 import { readRuntimeGrant } from "./auth.ts";
+import { loggableRequestPath } from "./http-utils.ts";
 
 interface PolicySnapshotProviderOptions {
   actionPolicy: ActionPolicyService;
@@ -37,7 +38,7 @@ export function createPolicySnapshotProvider({
       logger?.error(
         {
           method: context.req.method,
-          path: context.req.path,
+          path: loggableRequestPath(context.req.path),
         },
         "runtime policy load failed",
       );

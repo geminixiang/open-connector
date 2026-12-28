@@ -160,8 +160,8 @@ export class ActionPolicySnapshot {
     return { allowed: true, checks };
   }
 
-  allowsDownload(service: string): boolean {
-    const permission = `download:${service}`;
+  allowsScopedProxy(kind: "download" | "read", service: string): boolean {
+    const permission = `${kind}:${service}`;
     if (!this.within.scope || !this.tokenProxyRules?.some((rule) => rule.pattern === permission)) return false;
     return this.evaluateHostProxy(service).allowed && this.evaluateHostProxy(permission).allowed;
   }

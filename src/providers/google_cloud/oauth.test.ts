@@ -7,6 +7,7 @@ import { OAuthCredentialRefreshService } from "../../oauth/oauth-credential-refr
 import { ProviderLoader } from "../provider-loader.ts";
 import { provider } from "./definition.ts";
 import { credentialValidators, oauth } from "./oauth.ts";
+import { prepareRead } from "./read.ts";
 
 const account = { subject: "google-subject", email: "owner@example.invalid" };
 const claims = { sub: account.subject, email: account.email, email_verified: true };
@@ -78,7 +79,10 @@ it("requests read-only Cloud access without Workspace sharing or service account
       type: "oauth2",
       scopes: ["openid", "email", "https://www.googleapis.com/auth/cloud-platform.read-only"],
       requiredScopes: ["openid", "email"],
-      clientConfigFields: [{ key: "garRepositories", inputType: "textarea", required: false, secret: false }],
+      clientConfigFields: [
+        { key: "garRepositories", inputType: "textarea", required: false, secret: false },
+        { key: "garReadRepositories", inputType: "textarea", required: false, secret: false },
+      ],
       authorizationParams: { access_type: "offline", prompt: "consent" },
     },
   ]);
@@ -159,4 +163,34 @@ it("keeps UserInfo outages transient on login and refresh", async () => {
   const fetcher = stubRefresh(unavailable());
   await expect(refreshService().refresh(provider.service, credential())).rejects.toMatchObject({ status: 503 });
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("never substitutes stored identity metadata for proof or client binding on a repository read", async () => {
+  const upstream = vi.fn<typeof fetch>();
+  vi.stubGlobal("fetch", upstream);
+  const request = new Request("https://connector.invalid");
+  const transfer = prepareRead({
+    method: request.method,
+    headers: request.headers,
+    body: request.body,
+    signal: request.signal,
+    path: "/projects/example-project/locations/us-central1/repositories/private",
+    expectedAccount: account.subject,
+    oauthClientId: client.clientId,
+    oauthClientExtra: { garReadRepositories: "https://us-central1-npm.pkg.dev/example-project/private" },
+  });
+  if (typeof transfer === "number") throw Error("Unexpected preparation failure");
+  for (const value of [
+    { ...credential(), verifiedAccount: undefined },
+    { ...credential(), verifiedAccount: forged.verifiedAccount },
+    {
+      ...credential(),
+      profile: { ...credential().profile, accountId: "reconnected" },
+      verifiedAccount: { ...account, subject: "reconnected" },
+    },
+    { ...credential(), metadata: {} },
+    { ...credential(), accessToken: "" },
+  ])
+    await expect(transfer.send({ getCredential: async () => value })).rejects.toMatchObject({ status: 403 });
+  expect(upstream).not.toHaveBeenCalled();
 });

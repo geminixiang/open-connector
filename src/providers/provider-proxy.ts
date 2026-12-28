@@ -95,6 +95,7 @@ export interface ProviderProxyRequestCustomizationInput {
 }
 
 export interface ProviderProxyDefinition {
+  prepareRead?: ProviderProxyExecutor["prepareRead"];
   prepareDownload?: ProviderProxyExecutor["prepareDownload"];
   service: string;
   baseUrl: ProviderProxyBaseUrl;
@@ -473,6 +474,7 @@ export function defineProviderProxy(input: ProviderProxyDefinition): ProviderPro
       return toProviderProxyError(error, "provider request failed");
     }
   };
+  if (input.prepareRead) executor.prepareRead = input.prepareRead;
   if (input.prepareDownload) executor.prepareDownload = input.prepareDownload;
   return executor;
 }
