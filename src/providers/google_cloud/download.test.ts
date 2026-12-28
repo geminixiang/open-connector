@@ -144,7 +144,41 @@ it.each([new URL(redirect).pathname, redirect])(
   },
 );
 
-it("never follows a second redirect or a wheel redirect", async () => {
+const wheelRedirect = redirect.replace("-npm.", "-python.");
+it.each([new URL(wheelRedirect).pathname, wheelRedirect])(
+  "accepts one same-repository wheel 307 %#",
+  async (location) => {
+    upstream
+      .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location } }))
+      .mockResolvedValueOnce(reply("wheel bytes"));
+    const result = await send(wheel);
+    expect(result.status).toBe(200);
+    expect(await result.text()).toBe("wheel bytes");
+    expect(String(upstream.mock.calls[1][0])).toBe(wheelRedirect);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(upstream.mock.calls[1][1]?.redirect).toBe("manual");
+  },
+);
+it.each([
+  wheelRedirect.replace("/private/", "/other/"),
+  wheelRedirect + "?query",
+  wheelRedirect.replace("cloud-lab-1234", "other-project"),
+  wheelRedirect.replace("us-central1", "us-east1"),
+])("refuses other wheel targets %#", async (location) => {
+  upstream.mockResolvedValueOnce(new Response(null, { status: 307, headers: { location } }));
+  expect((await send(wheel)).status).toBe(502);
+  expect(upstream).toHaveBeenCalledOnce();
+});
+it.each([
+  [wheel, wheelRedirect, 2],
+  [metadata, redirect, 1],
+  [simple, wheelRedirect, 1],
+] as const)("stops before following an extra hop for %s", async (path, location, count) => {
+  upstream.mockImplementation(async () => new Response(null, { status: 307, headers: { location } }));
+  expect((await send(path)).status).toBe(502);
+  expect(upstream).toHaveBeenCalledTimes(count);
+});
+it("never follows a second npm redirect or a wheel redirect to npm", async () => {
   upstream.mockImplementation(async () => new Response(null, { status: 307, headers: { location: redirect } }));
   expect((await send()).status).toBe(502);
   expect(upstream).toHaveBeenCalledTimes(2);

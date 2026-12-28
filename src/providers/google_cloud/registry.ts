@@ -11,10 +11,13 @@ function classify(format: string, resource: string): Artifact["kind"] | undefine
   if (format === "python") {
     if (/^simple\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/.test(resource)) return "simple";
     if (/^files\/[A-Za-z0-9][a-zA-Z0-9_.+-]*\.whl$/.test(resource)) return "wheel";
+    const wheel = /^([a-z0-9]+(?:-[a-z0-9]+)*)\/([A-Za-z0-9][A-Za-z0-9_.]*)-[A-Za-z0-9._+-]+\.whl$/.exec(resource);
+    if (wheel && wheel[2].toLowerCase().replace(/[._]+/g, "-") === wheel[1]) return "wheel";
     return;
   }
   if (/^(?:@[a-z0-9][a-z0-9._-]*%2[fF])?[a-z0-9][a-z0-9._-]*$/.test(resource)) return "metadata";
-  if (/^(?:@[a-z0-9][a-z0-9._-]*\/)?([a-z0-9][a-z0-9._-]*)\/-\/\1-[A-Za-z0-9._+-]+\.tgz$/.test(resource)) return "tgz";
+  if (/^(@[a-z0-9][a-z0-9._-]*\/)?([a-z0-9][a-z0-9._-]*)\/-\/(?:\1)?\2-[A-Za-z0-9._+-]+\.tgz$/.test(resource))
+    return "tgz";
 }
 export function parseArtifactPath(path: string): Artifact | undefined {
   if (path.length > 2048 || !path.startsWith("/")) return;
@@ -57,8 +60,8 @@ export function repositoryFormats(path: string, roots: string | undefined): stri
 }
 export function approvedRedirect(repository: string, location: string): string | undefined {
   const root = repositoryRoot.exec(repository);
-  if (!root || root[2] !== "npm") return;
-  const origin = `https://${root[1]}-npm.pkg.dev`;
+  if (!root) return;
+  const origin = `https://${root[1]}-${root[2]}.pkg.dev`;
   const prefix = `/artifacts-downloads/namespaces/${root[3]}/repositories/${root[4]}/downloads/`;
   const path = location.startsWith(origin) ? location.slice(origin.length) : location;
   if (!path.startsWith(prefix) || !/^[a-zA-Z0-9_-]{1,256}$/.test(path.slice(prefix.length))) return;

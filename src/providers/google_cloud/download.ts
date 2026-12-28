@@ -24,7 +24,7 @@ export const prepareDownload: NonNullable<ProviderProxyExecutor["prepareDownload
 
 async function requestArtifact(artifact: Artifact, init: RequestInit): Promise<Response> {
   const response = await transport(artifact.origin + artifact.path, init);
-  if (response.status !== 307 || artifact.kind !== "tgz") return response;
+  if (response.status !== 307 || (artifact.kind !== "tgz" && artifact.kind !== "wheel")) return response;
   const next = approvedRedirect(artifact.repository, response.headers.get("location") ?? "");
   void response.body?.cancel().catch(() => undefined);
   if (!next || URL.parse(next)?.origin !== artifact.origin) return new Response(null, { status: 502 });
