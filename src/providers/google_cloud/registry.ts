@@ -14,8 +14,7 @@ function classify(format: string, resource: string): Artifact["kind"] | undefine
     return;
   }
   if (/^(?:@[a-z0-9][a-z0-9._-]*%2[fF])?[a-z0-9][a-z0-9._-]*$/.test(resource)) return "metadata";
-  const match = /^(?:@[a-z0-9][a-z0-9._-]*\/)?([a-z0-9][a-z0-9._-]*)\/-\/([a-z0-9][a-z0-9._+-]*\.tgz)$/.exec(resource);
-  return match && match[2]!.startsWith(match[1] + "-") ? "tgz" : undefined;
+  if (/^(?:@[a-z0-9][a-z0-9._-]*\/)?([a-z0-9][a-z0-9._-]*)\/-\/\1-[A-Za-z0-9._+-]+\.tgz$/.test(resource)) return "tgz";
 }
 export function parseArtifactPath(path: string): Artifact | undefined {
   if (path.length > 2048 || !path.startsWith("/")) return;
