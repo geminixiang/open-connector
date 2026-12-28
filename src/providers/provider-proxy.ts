@@ -2,7 +2,6 @@ import type {
   ExecutionContext,
   ProviderProxyExecutor,
   ProxyExecutionResult,
-  ProxyRequestInput,
   ProxyResponse,
   ResolvedCredential,
 } from "../core/types.ts";
@@ -96,6 +95,7 @@ export interface ProviderProxyRequestCustomizationInput {
 }
 
 export interface ProviderProxyDefinition {
+  prepareDownload?: ProviderProxyExecutor["prepareDownload"];
   service: string;
   baseUrl: ProviderProxyBaseUrl;
   auth: ProviderProxyAuth;
@@ -370,7 +370,7 @@ export function defineProviderProxy(input: ProviderProxyDefinition): ProviderPro
       additionalSensitiveHeaders: additionalSensitiveHeaders.length > 0 ? additionalSensitiveHeaders : undefined,
     });
   const defaultEgressFetch = createEgressFetch();
-  return async (proxyInput: ProxyRequestInput, context: ExecutionContext): Promise<ProxyExecutionResult> => {
+  const executor: ProviderProxyExecutor = async (proxyInput, context) => {
     try {
       const transport = await input.transport?.(context);
       const egressFetch = transport ? createEgressFetch(transport) : defaultEgressFetch;
@@ -473,6 +473,8 @@ export function defineProviderProxy(input: ProviderProxyDefinition): ProviderPro
       return toProviderProxyError(error, "provider request failed");
     }
   };
+  if (input.prepareDownload) executor.prepareDownload = input.prepareDownload;
+  return executor;
 }
 
 /** Match a normalized provider proxy endpoint against one or more path prefixes. */

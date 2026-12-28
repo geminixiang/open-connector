@@ -47,6 +47,7 @@ import { createConsoleCatalogRoutes } from "./api/console-catalog-routes.ts";
 import { createConsoleOAuthRoutes } from "./api/console-oauth-routes.ts";
 import { createCustomMcpRoutes } from "./api/custom-mcp-routes.ts";
 import { createDocsRoutes, loadDocsHandler } from "./api/docs-routes.ts";
+import { createDownloadRoutes } from "./api/download-routes.ts";
 import { createEventVerificationRoutes } from "./api/event-verification-routes.ts";
 import { createGitRoutes } from "./api/git-routes.ts";
 import { HttpRequestError, internalError, jsonError, notFound } from "./api/http-utils.ts";
@@ -274,6 +275,7 @@ export class ConnectServer {
         getPolicySnapshot: this.getPolicySnapshot,
       }),
     );
+    app.route("/v1", createDownloadRoutes(this.options, this.getPolicySnapshot));
     app.route("/v1", createGitRoutes(this.options, this.getPolicySnapshot));
     app.route("/v1", createConnectionRoutes(this.options));
 
@@ -488,5 +490,6 @@ export class ConnectServer {
 }
 
 function loggableRequestPath(path: string): string {
+  if (path.startsWith("/v1/download/")) return "/v1/download/:service/:connection/*";
   return path.startsWith("/api/files/") ? "/api/files/:fileId" : path;
 }

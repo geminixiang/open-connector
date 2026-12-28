@@ -1,0 +1,121 @@
+import type { CatalogStore } from "../../catalog-store.ts";
+import type { ConnectionService } from "../../connection-service.ts";
+import type { RuntimeExecutionOptions } from "../../core/runtime-execution.ts";
+import type { IProviderLoader } from "../../providers/provider-loader.ts";
+import type { PolicySnapshotProvider } from "./policy-snapshot.ts";
+
+import { Hono } from "hono";
+import { ConnectionError } from "../../connection-error.ts";
+import { ExecutionError } from "../../core/execution-error.ts";
+import { withRuntimeExecution } from "../../core/runtime-execution.ts";
+import { resolveExecutionTarget } from "../../execution-target.ts";
+import { ProviderDispatchRequestError, ProviderRequestError } from "../../providers/provider-runtime.ts";
+import { trackTransfer } from "../response-lifecycle.ts";
+import { readRuntimeGrant } from "./auth.ts";
+
+interface DownloadOptions extends RuntimeExecutionOptions {
+  catalog: CatalogStore;
+  connections: ConnectionService;
+  providerLoader: IProviderLoader;
+}
+
+export function createDownloadRoutes(options: DownloadOptions, getPolicy: PolicySnapshotProvider): Hono {
+  const app = new Hono();
+  app.get("/download/:service/:connection/*", async (c) => {
+    const { service, connection: connectionId } = c.req.param();
+    if (!service || !connectionId) return c.body(null, 404);
+    const grant = readRuntimeGrant(c);
+    if (!grant?.allowedConnections?.includes(connectionId)) return c.body(null, 403);
+    const policy = await getPolicy(c);
+    if (!policy.allowsDownload(service)) return c.body(null, 403);
+    if (!options.catalog.providers.some((p) => p.service === service)) return c.body(null, 404);
+    const proxy = await options.providerLoader.loadProxyExecutor(service);
+    const prepare = proxy?.prepareDownload;
+    if (!prepare) return c.body(null, 404);
+    // Hono routes HEAD through GET but preserves the original Request method.
+    const { method, url, body, signal } = c.req.raw;
+    if (body || c.req.header("transfer-encoding") !== undefined || (c.req.header("content-length") ?? "0") !== "0") {
+      return c.body(null, 400);
+    }
+    const headers = new Headers();
+    for (const name of ["range", "if-none-match", "if-modified-since"]) {
+      const value = c.req.header(name);
+      if (value !== undefined) headers.set(name, value);
+    }
+    const prefix = `/v1/download/${service}/${encodeURIComponent(connectionId)}/`;
+    const parsed = new URL(url);
+    if (!parsed.pathname.startsWith(prefix) || parsed.pathname === prefix) return c.body(null, 400);
+    const transfer = prepare({
+      method,
+      body,
+      signal,
+      headers,
+      path: parsed.pathname.slice(prefix.length - 1) + parsed.search,
+    });
+    if (typeof transfer === "number") return c.body(null, transfer);
+    if (signal.aborted) return c.body(null, 400);
+    try {
+      return await withRuntimeExecution(options, { operation: "proxy", service, connectionId }, async () => {
+        if (!(await options.connections.getConnectionSummary(service, undefined, connectionId, policy.within)))
+          return c.body(null, 404);
+        const selected = await resolveExecutionTarget({
+          connections: options.connections,
+          service,
+          connectionId,
+          policy,
+          operation: "proxy",
+          signal,
+        });
+        if (selected.kind !== "local") return c.body(null, 501);
+        const response = await transfer.send({ getCredential: selected.getCredential, signal });
+        return trackTransfer(await downloadResponse(response, method));
+      });
+    } catch (error) {
+      if (error instanceof ProviderDispatchRequestError) throw error;
+      if (signal.aborted) return c.body(null, 400);
+      if (
+        error instanceof ProviderRequestError &&
+        Number.isInteger(error.status) &&
+        error.status >= 400 &&
+        error.status < 500
+      )
+        return new Response(null, { status: error.status });
+      if (
+        (error instanceof ConnectionError && error.code === "connection_not_found") ||
+        (error instanceof ExecutionError && error.kind === "not_found")
+      )
+        return c.body(null, 404);
+      if (
+        error instanceof ExecutionError &&
+        (error.code === "oauth_reauth_required" || error.code === "oauth_token_expired")
+      )
+        return c.body(null, 401);
+      if (error instanceof ExecutionError && error.kind === "forbidden") return c.body(null, 403);
+      if (error instanceof ExecutionError && error.code === "proxy_not_supported") return c.body(null, 501);
+      return c.body(null, 502);
+    }
+  });
+  return app;
+}
+
+async function downloadResponse(response: Response, method: string): Promise<Response> {
+  const { status, body } = response;
+  if (response.headers.has("content-encoding") || ![200, 206, 304].includes(status)) {
+    await body?.cancel().catch(() => undefined);
+    const range = response.headers.get("content-range");
+    if (status === 416 && range && /^bytes \*\/\d+$/.test(range))
+      return new Response(null, { status, headers: { "content-range": range } });
+    return new Response(null, { status: status >= 400 && status <= 599 ? status : 502 });
+  }
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "x-content-type-options": "nosniff",
+    "cache-control": "private, no-store",
+  });
+  for (const name of ["content-length", "content-range", "etag", "last-modified", "accept-ranges"]) {
+    const value = response.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  if (method === "HEAD") await body?.cancel().catch(() => undefined);
+  return new Response(method === "HEAD" ? null : body, { status, headers });
+}

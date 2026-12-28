@@ -63,3 +63,18 @@ it("propagates cancellation to the work and the source stream", async () => {
   expect(cancel).toHaveBeenCalledWith(reason);
   expect(release).toHaveBeenCalled();
 });
+
+it("does not expose provider diagnostics to a download consumer on mid-body failure", async () => {
+  const { trackTransfer } = await import("./response-lifecycle.ts");
+  const release = vi.fn();
+  const controller = new AbortController();
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      c.error(new Error("synthetic internal diagnostic"));
+    },
+  });
+  const response = releaseAfterResponse(trackTransfer(new Response(body)), controller, release);
+  await expect(response.arrayBuffer()).rejects.toThrow(/^Transfer interrupted$/);
+  expect(controller.signal.aborted).toBe(true);
+  expect(release).toHaveBeenCalledOnce();
+});

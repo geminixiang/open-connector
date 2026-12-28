@@ -563,10 +563,20 @@ export type ProxyExecutionResult =
       };
     };
 
-export type ProviderProxyExecutor = (
-  input: ProxyRequestInput,
-  context: ExecutionContext,
-) => Promise<ProxyExecutionResult>;
+export interface ProviderDownloadRequest extends Pick<Request, "method" | "headers" | "body" | "signal"> {
+  path: string;
+}
+
+export interface ProviderProxyExecutor {
+  (input: ProxyRequestInput, context: ExecutionContext): Promise<ProxyExecutionResult>;
+  prepareDownload?(request: ProviderDownloadRequest):
+    | 400
+    | 403
+    | 413
+    | {
+        send(context: ExecutionContext): Promise<Response>;
+      };
+}
 
 /**
  * Executor map for one provider.

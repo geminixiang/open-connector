@@ -160,7 +160,13 @@ export class ActionPolicySnapshot {
     return { allowed: true, checks };
   }
 
-  evaluateProxy(service: string): ActionPolicyDecision {
+  allowsDownload(service: string): boolean {
+    const permission = `download:${service}`;
+    if (!this.within.scope || !this.tokenProxyRules?.some((rule) => rule.pattern === permission)) return false;
+    return this.evaluateHostProxy(service).allowed && this.evaluateHostProxy(permission).allowed;
+  }
+
+  private evaluateHostProxy(service: string): ActionPolicyDecision {
     for (const layer of this.runtimeLayers) {
       const blocked = layer.blockedProxies.find((rule) => rule.matches(service));
       if (blocked) {
@@ -190,6 +196,13 @@ export class ActionPolicySnapshot {
       checks.push({ source: layer.source, outcome: "allow_match", rule: allowed.pattern });
     }
 
+    return { allowed: true, checks };
+  }
+
+  evaluateProxy(service: string): ActionPolicyDecision {
+    const host = this.evaluateHostProxy(service);
+    if (!host.allowed) return host;
+    const { checks } = host;
     if (this.tokenProxyRules) {
       const allowed = this.tokenProxyRules.find((rule) => rule.matches(service));
       if (!allowed) {
