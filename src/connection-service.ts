@@ -329,6 +329,7 @@ export class ConnectionService {
     connectionName?: string,
     connectionId?: string,
     within?: ScopeFilter,
+    authorizeStored?: (row: StoredLocalConnection) => void,
   ): Promise<ResolvedConnection> {
     const provider = this.getProvider(service);
     const stored = await this.selectStoredConnection(service, connectionName, connectionId, within);
@@ -344,6 +345,8 @@ export class ConnectionService {
 
     if (stored?.source === "saas")
       return { source: "saas", summary: this.createManagedConnectionSummary(stored), reference: stored.reference };
+    // Recheck the actual row selected here; the earlier summary was a different store read.
+    if (stored) authorizeStored?.(stored);
     let credential = stored ? await this.credentials.resolve(stored) : undefined;
     credential ??= this.supportsAuth(provider, "no_auth") ? { authType: "no_auth" } : undefined;
     const summary = stored

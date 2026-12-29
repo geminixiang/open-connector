@@ -393,7 +393,7 @@ async function searchActions(options: IMcpServerOptions, input: McpSearchInput):
     if (services.size > 0) {
       const connections = await options.connections.listConnections(services, policy.within);
       for (const connection of connections) {
-        if (connection.status !== "reauth_required" && evaluateConnectionGrant(policy, connection).allowed) {
+        if (connection.status !== "reauth_required" && policy.evaluateActionConnection(connection).allowed) {
           availableServices.add(connection.service);
         }
       }
@@ -436,7 +436,7 @@ async function getActionGuide(
   }
   try {
     const connection = await getSelectedConnectionSummary(options, action.service, connectionName, policy);
-    const connectionDecision = evaluateConnectionGrant(policy, connection);
+    const connectionDecision = policy.evaluateActionConnection(connection);
     if (!connectionDecision.allowed) {
       return errorPayload(connectionDecision.code, connectionDecision.message);
     }
@@ -479,7 +479,7 @@ async function executeAction(
   if (connectionName && policy.evaluate(action).allowed) {
     try {
       const connection = await getSelectedConnectionSummary(options, action.service, connectionName, policy);
-      const connectionDecision = evaluateConnectionGrant(policy, connection);
+      const connectionDecision = policy.evaluateActionConnection(connection);
       if (!connectionDecision.allowed) {
         return errorPayload(connectionDecision.code, connectionDecision.message);
       }
@@ -541,7 +541,7 @@ function describeActionCapability(
     requiredScopes: action.requiredScopes,
     providerPermissions: action.providerPermissions,
     policy: policy.evaluate(action),
-    connection: evaluateConnectionGrant(policy, connection).allowed ? connection : undefined,
+    connection: policy.evaluateActionConnection(connection).allowed ? connection : undefined,
   };
 }
 
@@ -556,13 +556,6 @@ async function getSelectedConnectionSummary(
     throw new ConnectionError("connection_not_found", `${service} connection not found: ${connection.connectionName}.`);
   }
   return connection;
-}
-
-function evaluateConnectionGrant(
-  policy: ActionPolicySnapshot,
-  connection: ConnectionSummary | undefined,
-): ActionPolicyDecision {
-  return connection?.authType === "no_auth" ? { allowed: true, checks: [] } : policy.evaluateConnection(connection);
 }
 
 interface ToolExecutionMeta {

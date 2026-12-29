@@ -4,6 +4,7 @@ import type { ResolvedCredential } from "../core/types.ts";
 import type { CustomMcpRecord } from "./definition.ts";
 import type { ReadResourceResult, Resource, ResourceTemplateType } from "@modelcontextprotocol/client";
 
+import { resolveExecutionTarget } from "../execution-target.ts";
 import { listMcpResourceTemplates, listMcpResources, readMcpResource } from "../providers/mcp-tools.ts";
 import { mcpConnectionOptions } from "./runtime.ts";
 
@@ -146,16 +147,18 @@ async function resolveTarget(
   connectionName: string,
 ): Promise<CustomMcpResourceTarget | undefined> {
   try {
-    const resolved = await scope.connections.resolveConnection(
-      record.service,
+    const target = await resolveExecutionTarget({
+      connections: scope.connections,
+      service: record.service,
       connectionName,
-      undefined,
-      scope.policy.within,
-    );
-    if (resolved.source !== "local" || !resolved.summary) return undefined;
-    if (!scope.policy.evaluateConnection(resolved.summary).allowed) return undefined;
-    if (record.auth.type !== "none" && !resolved.credential) return undefined;
-    return { record, connectionName: resolved.summary.connectionName, credential: resolved.credential };
+      operation: "resource",
+      policy: scope.policy,
+      signal: scope.signal,
+    });
+    if (target.kind !== "local" || !target.summary) return undefined;
+    const credential = await target.getCredential(record.service);
+    if (record.auth.type !== "none" && !credential) return undefined;
+    return { record, connectionName: target.summary.connectionName, credential };
   } catch {
     return undefined;
   }

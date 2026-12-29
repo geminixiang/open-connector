@@ -8,7 +8,12 @@ import { optionalString } from "../../core/cast.ts";
 import { isScope, scopeMessage } from "../../core/scope.ts";
 import { summarizeRuntimeToken } from "../storage/runtime-token-service.ts";
 import { jsonError, readJsonBody } from "./http-utils.ts";
-import { policyRequestMaxBytes, readRuntimePolicyRules, readTokenPolicy } from "./policy-input.ts";
+import {
+  policyRequestMaxBytes,
+  readExpectedAccounts,
+  readRuntimePolicyRules,
+  readTokenPolicy,
+} from "./policy-input.ts";
 
 interface PolicyRoutesOptions {
   runtimeTokens: RuntimeTokenService;
@@ -46,7 +51,11 @@ export function createPolicyRoutes({
     if (allowConnect && scope === undefined) {
       return jsonError(context, 400, "invalid_input", "allowConnect requires a scope.");
     }
-    const created = await runtimeTokens.createToken(name, readTokenPolicy(body, true), { scope, allowConnect });
+    const created = await runtimeTokens.createToken(name, readTokenPolicy(body, true), {
+      scope,
+      allowConnect,
+      expectedAccounts: readExpectedAccounts(body.expectedAccounts),
+    });
     return context.json({
       token: created.token,
       record: summarizeRuntimeToken(created.record),
@@ -56,12 +65,12 @@ export function createPolicyRoutes({
   app.put("/runtime-tokens/:id", async (context) => {
     const id = context.req.param("id");
     const body = await readJsonBody(context, policyRequestMaxBytes);
-    if (body.scope !== undefined || body.allowConnect !== undefined) {
+    if (body.scope !== undefined || body.allowConnect !== undefined || body.expectedAccounts !== undefined) {
       return jsonError(
         context,
         400,
         "invalid_input",
-        "A runtime token's scope and allowConnect cannot be changed; create a new token.",
+        "A runtime token's scope, allowConnect and expectedAccounts cannot be changed; create a new token.",
       );
     }
     const token = await runtimeTokens.updateTokenPolicy(id, readTokenPolicy(body));

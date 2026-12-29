@@ -61,7 +61,7 @@ export async function decodeOAuthClientConfigs(
 
 // Keep each column beside its source. For example, allowed_git binds the same
 // repository grants on INSERT and UPDATE across SQLite, PostgreSQL and D1.
-const policyFields: [column: string, key: keyof Omit<TokenPolicy, "scope">][] = [
+const policyFields: [column: string, key: keyof Omit<TokenPolicy, "scope" | "expectedAccounts">][] = [
   ["allowed_actions", "allowedActions"],
   ["blocked_actions", "blockedActions"],
   ["allowed_proxies", "allowedProxies"],
@@ -76,6 +76,7 @@ const tokenColumns = ["id", "name", "token_hash"].concat(policyColumns, [
   "last_used_at",
   "scope",
   "allow_connect",
+  "expected_accounts",
 ]);
 export const runtimeTokenColumns: string = tokenColumns.join(", ");
 
@@ -90,7 +91,13 @@ function policyValues(policy: TokenPolicy): string[] {
 
 export function insertRuntimeToken(record: RuntimeTokenRecord): RequestStatement {
   const values: RequestStatement["values"] = [record.id, record.name, record.tokenHash].concat(policyValues(record));
-  values.push(record.createdAt, record.lastUsedAt ?? null, record.scope ?? null, record.allowConnect ? 1 : 0);
+  values.push(
+    record.createdAt,
+    record.lastUsedAt ?? null,
+    record.scope ?? null,
+    record.allowConnect ? 1 : 0,
+    record.expectedAccounts ? JSON.stringify(record.expectedAccounts) : null,
+  );
   return { sql: insertTokenSql, values };
 }
 
@@ -126,7 +133,9 @@ export function readRunLogRow(row: RuntimeRow): RunLog {
 
 /** Decode a `runtime_tokens` row into the record the token service stores. */
 export function readRuntimeTokenRow(row: RuntimeRow): RuntimeTokenRecord {
+  const expectedAccounts = readOptionalString(row, "expected_accounts");
   return {
+    expectedAccounts: expectedAccounts === undefined ? undefined : parseJson(expectedAccounts),
     id: readString(row, "id"),
     name: readString(row, "name"),
     tokenHash: readString(row, "token_hash"),

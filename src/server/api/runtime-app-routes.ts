@@ -12,9 +12,7 @@ import {
 } from "./runtime-api.ts";
 
 function filterAllowedConnections(policy: ActionPolicySnapshot, connections: ConnectionSummary[]): ConnectionSummary[] {
-  return connections.filter(
-    (connection) => connection.authType === "no_auth" || policy.evaluateConnection(connection).allowed,
-  );
+  return connections.filter((connection) => policy.evaluateActionConnection(connection).allowed);
 }
 
 interface RuntimeAppRoutesOptions {

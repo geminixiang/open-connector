@@ -1233,12 +1233,13 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
               "Provider proxies explicitly granted to this token. An empty list grants no proxy access.",
             ),
             allowedConnections: connectionIdArraySchema(
-              "Stable connection IDs granted to this stored runtime token. An empty list is unrestricted connection access. IDs are opaque values returned by the connection APIs. Virtual no_auth connections do not require grants.",
+              "Stable connection IDs granted to this stored runtime token. An empty list is unrestricted connection access. IDs are opaque values returned by the connection APIs. Virtual no_auth connections do not require grants unless expectedAccounts is set.",
             ),
             allowedTriggers: policyRuleArraySchema(
               "Trigger IDs explicitly granted to this token. Omit or leave empty to deny all Trigger operations.",
             ),
             allowedGit: gitGrantArraySchema(),
+            expectedAccounts: expectedAccountArraySchema(),
             scope: jsonSchema.string({
               description: "Immutable isolation scope; see docs/scopes.md.",
             }),
@@ -1273,12 +1274,13 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
               "Optional provider proxy grants for the new token. Omit or leave empty to deny proxy access.",
             ),
             allowedConnections: connectionIdArraySchema(
-              "Optional stable connection IDs granted to the new token. Omit or leave empty for unrestricted connection access. A non-empty list matches exact opaque IDs returned by the connection APIs. Virtual no_auth connections do not require grants. Every token is limited to its own scope.",
+              "Optional stable connection IDs granted to the new token. Omit or leave empty for unrestricted connection access. A non-empty list matches exact opaque IDs returned by the connection APIs. Virtual no_auth connections do not require grants unless expectedAccounts is set. Every token is limited to its own scope.",
             ),
             allowedTriggers: policyRuleArraySchema(
               "Trigger IDs explicitly granted to this token. Omit or leave empty to deny all Trigger operations.",
             ),
             allowedGit: gitGrantArraySchema(),
+            expectedAccounts: expectedAccountArraySchema(),
             scope: {
               ...scopeSchema,
               description:
@@ -1302,7 +1304,7 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
               "Provider proxies explicitly granted to this token. An empty list grants no proxy access.",
             ),
             allowedConnections: connectionIdArraySchema(
-              "Stable connection IDs granted to this stored token. An empty list is unrestricted connection access. A non-empty list matches exact opaque IDs returned by the connection APIs. Virtual no_auth connections do not require grants.",
+              "Stable connection IDs granted to this stored token. An empty list is unrestricted connection access. A non-empty list matches exact opaque IDs returned by the connection APIs. Virtual no_auth connections do not require grants unless expectedAccounts is set.",
             ),
             allowedTriggers: policyRuleArraySchema(
               "Trigger IDs explicitly granted to this token. Omit or leave empty to deny all Trigger operations.",
@@ -2042,6 +2044,24 @@ function createRunPath(): Record<string, unknown> {
       responses: actionRunResponses(jsonSchema.unknown("Action output matching the catalog schema.")),
     },
   };
+}
+
+function expectedAccountArraySchema(): JsonSchema {
+  return jsonSchema.array(
+    jsonSchema.object(
+      {
+        connectionId: jsonSchema.string({ minLength: 1, maxLength: policyRuleMaxBytes }),
+        accountId: jsonSchema.string({ minLength: 1, maxLength: policyRuleMaxBytes }),
+      },
+      { required: ["connectionId", "accountId"], additionalProperties: false },
+    ),
+    {
+      minItems: 1,
+      maxItems: policyRuleListMaxItems,
+      description:
+        "Immutable local OAuth account restrictions. Requires scope and a unique connectionId in allowedConnections for each binding. Exact provider account IDs; both fields are limited to 256 UTF-8 bytes. Omit for ordinary connection grants.",
+    },
+  );
 }
 
 function gitGrantArraySchema(): JsonSchema {

@@ -131,6 +131,57 @@ describe("RuntimeTokenService", () => {
     });
   });
 
+  it("rejects duplicated direct account bindings before persistence", async () => {
+    const store = new MemoryRuntimeTokenStore();
+    const service = new RuntimeTokenService(store);
+    const policy = { allowedActions: [], blockedActions: [], allowedProxies: [], allowedConnections: ["work"] };
+    const expectedAccounts = [
+      { connectionId: "work", accountId: "A" },
+      { connectionId: "work", accountId: "B" },
+    ];
+    await expect(
+      service.createToken("owner", policy, { scope: "tenant", expectedAccounts }).then(() => undefined),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    expect(await store.hasAny()).toBe(false);
+  });
+
+  it("enforces the HTTP account binding shape and exact UTF-8 limits at direct mint and policy replacement", async () => {
+    const store = new MemoryRuntimeTokenStore();
+    const service = new RuntimeTokenService(store);
+    const policy = { allowedActions: [], blockedActions: [], allowedProxies: [], allowedConnections: ["work"] };
+    const scope = "tenant";
+    const account = { connectionId: "work", accountId: "A" };
+    const badIds = [" ", " A", "A ", "a".repeat(257), "é".repeat(129)];
+    const invalid = [
+      ...badIds.map((accountId) => ({ ...account, accountId })),
+      ...badIds.map((connectionId) => ({ ...account, connectionId })),
+      { ...account, extra: true },
+    ];
+    for (const binding of invalid) {
+      const grant = { ...policy, allowedConnections: [binding.connectionId] };
+      const expectedAccounts = [binding];
+      await expect(
+        service.createToken("owner", grant, { scope, expectedAccounts }).then(() => undefined),
+      ).rejects.toMatchObject({ code: "invalid_input" });
+      // A malformed pre-existing record cannot be legitimized by a policy replacement.
+      await store.add({
+        ...grant,
+        id: "existing",
+        name: "owner",
+        tokenHash: "inert",
+        createdAt: new Date().toISOString(),
+        scope,
+        expectedAccounts,
+      });
+      await expect(service.updateTokenPolicy("existing", grant)).rejects.toMatchObject({ code: "invalid_input" });
+      await store.revoke("existing");
+    }
+    expect(await store.hasAny()).toBe(false);
+    const expectedAccounts = [{ ...account, accountId: "é".repeat(128) }];
+    const { record } = await service.createToken("owner", policy, { scope, expectedAccounts });
+    expect(await service.updateTokenPolicy(record.id, policy)).toMatchObject({ expectedAccounts });
+  });
+
   it("defaults omitted allowedConnections to an unrestricted empty list", async () => {
     const created = await new RuntimeTokenService(new MemoryRuntimeTokenStore()).createToken("Issue bot");
     expect(created.record.allowedConnections).toEqual([]);

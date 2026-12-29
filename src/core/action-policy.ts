@@ -1,5 +1,5 @@
 import type { ScopeFilter } from "./scope.ts";
-import type { ActionMetadata } from "./types.ts";
+import type { ActionMetadata, AuthType, ResolvedCredential } from "./types.ts";
 
 export type PolicySource = "deployment" | "runtime" | "token";
 
@@ -42,6 +42,8 @@ export interface PolicyRules {
 
 /** The connection facts a grant is checked against. */
 export interface ConnectionGrantTarget {
+  authType?: AuthType | "marketplace";
+  profile?: { accountId?: string };
   id?: string;
   /** Isolation scope stored with the connection; absent for an unscoped connection. */
   scope?: string;
@@ -53,7 +55,14 @@ export interface GitGrant {
   access: "read" | "write";
 }
 
+export interface ExpectedAccount {
+  connectionId: string;
+  accountId: string;
+}
+
 export interface TokenPolicy {
+  /** Immutable restrictions on explicit connection grants, never grants on their own. */
+  expectedAccounts?: ExpectedAccount[];
   allowedActions: string[];
   blockedActions: string[];
   allowedProxies: string[];
@@ -100,6 +109,8 @@ export class ActionPolicySnapshot {
   private readonly tokenTriggerRules?: CompiledRule[];
   private readonly gitGrants: readonly GitGrant[];
   private readonly allowedConnections: readonly string[];
+  private readonly expectedAccounts: ReadonlyMap<string, string>;
+
   /** The only scope this request may read; every request without a scoped token sees only unscoped connections. */
   readonly within: ScopeFilter;
 
@@ -111,6 +122,9 @@ export class ActionPolicySnapshot {
     this.runtimeLayers = [compileLayer("deployment", deploymentRules), compileLayer("runtime", runtimeRules)];
     this.layers = this.runtimeLayers.slice();
     this.allowedConnections = token?.allowedConnections?.slice() ?? [];
+    this.expectedAccounts = new Map(
+      token?.expectedAccounts?.map(({ connectionId, accountId }) => [connectionId, accountId]),
+    );
     this.gitGrants = token?.allowedGit ? structuredClone(token.allowedGit) : [];
     if (token) {
       const tokenRules = immutablePolicyRules({
@@ -295,16 +309,47 @@ export class ActionPolicySnapshot {
     return { allowed: true, checks };
   }
 
+  get hasAccountBindings(): boolean {
+    return this.expectedAccounts.size > 0;
+  }
+
+  /** Public actions and proxies may skip grants only when no account is bound. */
+  evaluateActionConnection(connection?: ConnectionGrantTarget): ActionPolicyDecision {
+    return connection?.authType === "no_auth" && !this.hasAccountBindings
+      ? { allowed: true, checks: [] }
+      : this.evaluateConnection(connection);
+  }
+
+  /** A summary cannot attest to the credential about to refresh or run. */
+  evaluateCredential(
+    selectedId: string | undefined,
+    connection: ConnectionGrantTarget | undefined,
+    credential: ResolvedCredential | undefined,
+  ): ActionPolicyDecision {
+    if (!selectedId || connection?.id !== selectedId || connection.scope !== this.within.scope)
+      return connectionDenied();
+    const expected = this.expectedAccounts.get(selectedId);
+    if (
+      expected !== undefined &&
+      (credential?.authType !== "oauth2" ||
+        credential.metadata?.providerAccountVerified !== true ||
+        credential.profile?.accountId !== expected)
+    )
+      return connectionDenied();
+    return { allowed: true, checks: [] };
+  }
+
   /** Scope isolation sits before the allowlist and cannot be widened by it. */
   evaluateConnection(connection?: ConnectionGrantTarget): ActionPolicyDecision {
     const connectionId = connection?.id;
-    if (connection && connection.scope !== this.within.scope)
-      return {
-        allowed: false,
-        code: "connection_not_allowed",
-        message: "The selected connection is not granted to this runtime token.",
-        checks: [{ source: "token", outcome: "allow_miss" }],
-      };
+    if (connection && connection.scope !== this.within.scope) return connectionDenied();
+    if (this.hasAccountBindings) {
+      if (!connectionId || !this.within.scope || connection?.authType === "no_auth" || !this.allowedConnections.length)
+        return connectionDenied();
+      const expected = this.expectedAccounts.get(connectionId);
+      if (expected !== undefined && (connection?.authType !== "oauth2" || connection.profile?.accountId !== expected))
+        return connectionDenied();
+    }
     if (this.allowedConnections.length === 0) {
       return { allowed: true, checks: [] };
     }
@@ -316,15 +361,19 @@ export class ActionPolicySnapshot {
       };
     }
 
-    return {
-      allowed: false,
-      code: "connection_not_allowed",
-      message: connectionId
-        ? `${connectionId} connection is not granted to this runtime token.`
-        : "The selected connection is not granted to this runtime token.",
-      checks: [{ source: "token", outcome: "allow_miss" }],
-    };
+    return connectionDenied(this.hasAccountBindings ? undefined : connectionId);
   }
+}
+
+function connectionDenied(connectionId?: string): Extract<ActionPolicyDecision, { allowed: false }> {
+  return {
+    allowed: false,
+    code: "connection_not_allowed",
+    message: connectionId
+      ? `${connectionId} connection is not granted to this runtime token.`
+      : "The selected connection is not granted to this runtime token.",
+    checks: [{ source: "token", outcome: "allow_miss" }],
+  };
 }
 
 /**

@@ -69,6 +69,13 @@ describe("SqliteRuntimeDatabase", () => {
       );
       const rows = await store.list();
       expect(rows).toHaveLength(2);
+      expect(await store.list({ scope: "tenant" })).toHaveLength(0);
+      // Neither a normal lookup nor a malformed scoped row can expose a shared grant to a tenant.
+      db.prepare("update connections set scope='tenant' where id=?").run(rows[0]!.id);
+      await expect(store.getById(rows[0]!.id, { scope: "tenant" })).rejects.toMatchObject({
+        code: "connection_changed",
+      });
+      db.prepare("update connections set scope=null where id=?").run(rows[0]!.id);
       await Promise.all(
         Array.from({ length: 20 }, async (_, i) => {
           const row = rows[i % 2]!;
@@ -170,6 +177,7 @@ describe("SqliteRuntimeDatabase", () => {
       "0026_provider_oauth_grants.sql",
       "0027_provider_oauth_clients.sql",
       "0028_git_policy.sql",
+      "0029_expected_accounts.sql",
     ];
     expect(entries.filter((entry) => entry.message === "sqlite migration started")).toEqual(
       migrations.map((migration) => ({ fields: { migration }, message: "sqlite migration started" })),

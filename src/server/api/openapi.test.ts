@@ -309,6 +309,14 @@ describe("action execution OpenAPI", () => {
     };
 
     expect(policyRules.properties).not.toHaveProperty("allowedConnections");
+    expect(tokenPolicy.properties).not.toHaveProperty("expectedAccounts");
+    expect(createRequest.properties.expectedAccounts).toMatchObject({
+      type: "array",
+      minItems: 1,
+      maxItems: 128,
+      items: { required: ["connectionId", "accountId"], additionalProperties: false },
+    });
+    expect(tokenSummary.properties.expectedAccounts).toEqual(createRequest.properties.expectedAccounts);
     expect(tokenSummary.required).toContain("allowedConnections");
     expect(createRequest.required).not.toContain("allowedConnections");
     expect(tokenPolicy.required).toContain("allowedConnections");

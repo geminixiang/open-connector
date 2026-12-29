@@ -16,7 +16,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCatalogStore } from "./catalog-store.ts";
 import { ConnectionError } from "./connection-error.ts";
 import { ConnectionService } from "./connection-service.ts";
+import { ActionPolicyService } from "./core/action-policy.ts";
 import { getExecutionTimings, withExecutionTimings } from "./core/execution-timing.ts";
+import { resolveExecutionTarget } from "./execution-target.ts";
 import { OAuthClientConfigService } from "./oauth/oauth-client-config-service.ts";
 import { OAuthCredentialRefreshService } from "./oauth/oauth-credential-refresh-service.ts";
 import { provider as githubProvider } from "./providers/github/definition.ts";
@@ -1088,6 +1090,131 @@ describe("ConnectionService", () => {
     if (target.source !== "local") throw new Error("Expected local connection");
     expect(target.credential).toMatchObject({ accessToken: "fresh-token" });
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  describe("account-bound OAuth refresh", () => {
+    const scope = "tenant";
+    const expired = {
+      authType: "oauth2" as const,
+      accessToken: "expired",
+      refreshToken: "rotating",
+      tokenType: "Bearer",
+      expiresAt: new Date(0).toISOString(),
+      profile: testProfile,
+      metadata: { providerAccountVerified: true },
+    };
+    const changed = { ...expired, profile: { ...testProfile, accountId: "other" } };
+    const rotated = { ...changed, accessToken: "fresh", expiresAt: undefined, refreshToken: "rotated" };
+
+    async function fixture() {
+      const store = new MemoryConnectionStore();
+      const original = { ...(await store.set("example", "default", expired)), scope };
+      const replacement = { ...original, credential: changed };
+      const get = vi.spyOn(store, "get").mockResolvedValue(original);
+      const refresh = vi.fn(async () => rotated);
+      const connections = createService([oauthProvider], { store, oauthCredentials: { refresh } });
+      const policy = new ActionPolicyService().createSnapshot(undefined, {
+        scope,
+        allowedActions: ["*"],
+        blockedActions: [],
+        allowedProxies: [],
+        allowedConnections: [original.id],
+        expectedAccounts: [{ connectionId: original.id, accountId: testProfile.accountId }],
+      });
+      const bound = () => resolveExecutionTarget({ connections, service: "example", operation: "action", policy });
+      const unbound = () => connections.resolveConnection("example", undefined, undefined, { scope });
+      return { bound, unbound, store, original, replacement, get, refresh };
+    }
+
+    it.each(["selection", "refresh read", "refresh result", "same account"])(
+      "checks the bound account at %s",
+      async (phase) => {
+        const { bound, original, replacement, get, refresh } = await fixture();
+        get
+          .mockResolvedValueOnce(original)
+          .mockResolvedValueOnce(phase === "selection" ? replacement : original)
+          .mockResolvedValue(phase === "refresh read" ? replacement : original);
+        if (phase !== "refresh result") refresh.mockResolvedValue({ ...rotated, profile: testProfile });
+        if (phase === "same account") {
+          const result = await bound();
+          if (result.kind !== "local") throw new Error("Expected local credential");
+          expect(await result.getCredential("example")).toMatchObject({ accessToken: "fresh" });
+        } else {
+          await expect(bound()).rejects.toMatchObject({ code: "connection_not_allowed", kind: "forbidden" });
+        }
+        expect(refresh).toHaveBeenCalledTimes(phase === "selection" || phase === "refresh read" ? 0 : 1);
+      },
+    );
+
+    it.each(["bound", "unbound"])(
+      "keeps account policy out of a shared refresh started by the %s caller",
+      async (leader) => {
+        const { bound, unbound, refresh, get, store } = await fixture();
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        refresh.mockImplementation(async () => {
+          started.resolve();
+          await release.promise;
+          return rotated;
+        });
+        const first = leader === "bound" ? bound() : unbound();
+        await started.promise;
+        const second = leader === "bound" ? unbound() : bound();
+        const results = Promise.allSettled(leader === "bound" ? [first, second] : [second, first]);
+        // All store reads are in memory; let the other caller join before the provider returns.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        release.resolve();
+        expect(await results).toMatchObject([
+          { status: "rejected", reason: { code: "connection_not_allowed" } },
+          { status: "fulfilled", value: { summary: { profile: { accountId: "other" } } } },
+        ]);
+        expect(refresh).toHaveBeenCalledTimes(1);
+        get.mockRestore();
+        expect(await store.get("example", "default")).toMatchObject({ credential: { refreshToken: "rotated" } });
+      },
+    );
+
+    it("does not let an unbound leader refresh a substituted row while a bound caller joins", async () => {
+      const { bound, unbound, refresh, get, original, replacement } = await fixture();
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      get.mockResolvedValueOnce(original).mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+        return replacement;
+      });
+      const first = unbound();
+      await started.promise;
+      const results = Promise.allSettled([first, bound()]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release.resolve();
+      expect(await results).toMatchObject([
+        { status: "rejected", reason: { code: "connection_not_found" } },
+        { status: "rejected", reason: { code: "connection_not_allowed" } },
+      ]);
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("rejects a stale joiner without starting a second refresh on reused token material", async () => {
+      const { bound, unbound, refresh, get, replacement } = await fixture();
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      get.mockResolvedValueOnce(replacement).mockResolvedValueOnce(replacement);
+      refresh.mockImplementation(async () => {
+        started.resolve();
+        await release.promise;
+        return rotated;
+      });
+      const first = unbound();
+      await started.promise;
+      try {
+        await expect(bound()).rejects.toMatchObject({ code: "connection_not_allowed" });
+      } finally {
+        release.resolve();
+        await first;
+      }
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("does not overwrite a connection recreated during OAuth refresh", async () => {

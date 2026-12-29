@@ -1,5 +1,5 @@
 import type { ConnectionService, ConnectionSummary, ManagedConnectionSummary } from "./connection-service.ts";
-import type { SaasConnectionReference } from "./connection-store.ts";
+import type { SaasConnectionReference, StoredLocalConnection } from "./connection-store.ts";
 import type { ActionPolicySnapshot } from "./core/action-policy.ts";
 import type { ExecutionContext } from "./core/types.ts";
 import type { MarketplaceService } from "./marketplace/marketplace-service.ts";
@@ -19,7 +19,7 @@ interface ResolveExecutionTargetInput {
   service: string;
   connectionName?: string;
   connectionId?: string;
-  operation: "action" | "proxy" | "git" | "trigger";
+  operation: "action" | "proxy" | "git" | "trigger" | "resource";
   actionId?: string;
   marketplace?: MarketplaceService;
   policy?: ActionPolicySnapshot;
@@ -40,8 +40,10 @@ export async function resolveExecutionTarget(input: ResolveExecutionTargetInput)
       if (input.operation === "git" && (!summary || summary.id !== input.connectionId)) {
         throw new ExecutionError("connection_not_found", "Git connection not found.", "not_found");
       }
-      if ((input.operation === "action" || input.operation === "proxy") && summary?.authType === "no_auth") return;
-      const decision = input.policy?.evaluateConnection(summary);
+      const decision =
+        input.operation === "action" || input.operation === "proxy"
+          ? input.policy?.evaluateActionConnection(summary)
+          : input.policy?.evaluateConnection(summary);
       if (decision && !decision.allowed) throw new ExecutionPolicyError(decision);
     };
     try {
@@ -55,12 +57,35 @@ export async function resolveExecutionTarget(input: ResolveExecutionTargetInput)
       );
       input.signal?.throwIfAborted();
       authorize(summary);
+      const policy = input.policy;
+      const selectedId = summary?.id;
+      const authorizeStored = policy?.hasAccountBindings
+        ? (row: StoredLocalConnection) => {
+            const decision = policy.evaluateCredential(
+              selectedId,
+              row,
+              row.credential.authType === "oauth_grant" ? undefined : row.credential,
+            );
+            if (!decision.allowed) throw new ExecutionPolicyError(decision);
+          }
+        : undefined;
       const connection = await waitForSignal(
-        input.connections.resolveConnection(input.service, input.connectionName, input.connectionId, within),
+        input.connections.resolveConnection(
+          input.service,
+          input.connectionName,
+          input.connectionId,
+          within,
+          ...(authorizeStored ? [authorizeStored] : []),
+        ),
         input.signal,
       );
       input.signal?.throwIfAborted();
       authorize(connection.summary);
+      const credential = connection.source === "local" ? connection.credential : undefined;
+      if (policy?.hasAccountBindings) {
+        const decision = policy.evaluateCredential(selectedId, connection.summary, credential);
+        if (!decision.allowed) throw new ExecutionPolicyError(decision);
+      }
       if (input.operation === "git" && connection.source !== "local") {
         throw new ExecutionError("git_source_not_supported", "Git requires a local connection.", "unsupported");
       }
@@ -76,7 +101,7 @@ export async function resolveExecutionTarget(input: ResolveExecutionTargetInput)
           return {
             kind: "local",
             summary: connection.summary,
-            getCredential: async (service) => (service === input.service ? connection.credential : undefined),
+            getCredential: async (service) => (service === input.service ? credential : undefined),
           };
         case "saas":
           return { kind: "saas", summary: connection.summary, reference: connection.reference };

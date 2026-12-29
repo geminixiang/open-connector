@@ -33,7 +33,7 @@ PUT cannot drop an existing restriction. A non-empty list grants exact stable, o
 by the connection APIs. Omitting `connectionName` on HTTP, MCP, or proxy requests selects the
 target provider's default connection, whose ID must be granted. Denied requests fail before
 credential lookup with HTTP `403` / MCP `connection_not_allowed`. Runtime discovery is filtered to
-granted credential connections; virtual `no_auth` connections do not require grants. Admin `GET /api/connections` and
+granted credential connections; virtual `no_auth` connections do not require grants on tokens without account bindings. Admin `GET /api/connections` and
 `GET /api/actions/:actionId/agent.md` stay unfiltered. Bootstrap runtime tokens and JWTs have no
 stored connection grant, so they remain unrestricted within the default (unscoped) scope.
 
@@ -733,7 +733,34 @@ deployment and runtime proxy policy applies to them. Persistent token `allowedCo
 enforced on `/v1/proxy/:service` the same way as actions: omitted alias uses that provider's
 default connection, a non-empty grant is an exact stable-ID allowlist, and ungranted connections
 return `403 connection_not_allowed` before lookup. Pure `no_auth` proxies do not require a connection
-grant.
+grant on tokens without account bindings.
+
+### Binding a token to an OAuth account
+
+A reconnect can change accounts without changing a connection ID. To keep a grant on the account
+that the operator or user confirmed, send the following fields to admin `POST /api/runtime-tokens`:
+
+```json
+{
+  "name": "account-bound",
+  "scope": "tenant-a",
+  "allowedConnections": ["work-id"],
+  "expectedAccounts": [{ "connectionId": "work-id", "accountId": "confirmed-provider-account-id" }]
+}
+```
+
+Use the exact confirmed `providerAccountId` (the provider profile's `accountId`, not its display
+name). Depending on the provider this may be an email rather than an immutable subject. This
+checks the verified identity on the local OAuth credential, not a fresh provider identity probe.
+Same-account token refresh is allowed. A missing or different identity fails with
+`connection_not_allowed` before executor dispatch. A switch to another account needs a new token.
+
+Bindings only narrow grants. Supply 1–128 entries with distinct connection IDs from the explicit
+allowlist, both fields nonblank, without surrounding whitespace and at most 256 UTF-8 bytes each.
+Other listed credential connections keep their normal grants. Tokens with bindings cannot use
+`no_auth` fallbacks. Omit `expectedAccounts` on policy PUT and retain every bound connection ID.
+Check the exact `record.expectedAccounts` echo before using a minted token; revoke on absence or
+mismatch. [Upgrade all workers](configuration.md) before relying on this restriction.
 
 ## Local Admin Endpoints
 

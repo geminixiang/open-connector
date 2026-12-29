@@ -109,8 +109,16 @@ and runtime proxy policy. `allowedConnections` is omitted or `[]` for unrestrict
 access and is not a deployment setting: there is no `OOMOL_CONNECT_ALLOWED_CONNECTIONS` variable.
 A non-empty list grants exact stable, opaque IDs returned by the connection APIs. Include the
 default connection's ID if unnamed HTTP, MCP, or proxy requests should succeed. Virtual `no_auth`
-connections do not require a grant. Create requests may omit the field; updates must send
+connections do not require a grant on tokens without account bindings. Create requests may omit the field; updates must send
 `allowedConnections` so a PUT cannot drop an existing restriction.
+
+For a scoped token that must not follow a connection to a different OAuth account, add
+[`expectedAccounts`](runtime-api.md#binding-a-token-to-an-oauth-account) at creation. Apply migration
+`0029_expected_accounts.sql` and upgrade **all** workers before minting these tokens. Older servers
+can ignore the restriction, including when reading a token created by a newer worker. Revoke bound
+tokens before rolling back. The bindings are stored as account IDs in the runtime token table and
+returned by admin token management; protect that database and its backups accordingly.
+
 `OOMOL_CONNECT_RUNTIME_TOKEN` remains available for bootstrap scripts and backward compatibility.
 Because the bootstrap token has no stored policy, its proxy access is controlled by the deployment
 and runtime rules, while its connection access remains unrestricted.

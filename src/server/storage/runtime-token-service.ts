@@ -1,7 +1,10 @@
-import type { TokenPolicy } from "../../core/action-policy.ts";
+import type { ExpectedAccount, TokenPolicy } from "../../core/action-policy.ts";
 import type { RuntimeLogger } from "../../core/types.ts";
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { isScope } from "../../core/scope.ts";
+import { HttpRequestError } from "../api/http-utils.ts";
+import { readExpectedAccounts } from "../api/policy-input.ts";
 
 export interface RuntimeTokenSummary extends TokenPolicy {
   id: string;
@@ -41,7 +44,25 @@ export interface RuntimeGrant extends TokenPolicy {
   allowConnect?: boolean;
 }
 
+function checkAccountBindings(options: CreateTokenOptions, policy: TokenPolicy): ExpectedAccount[] | undefined {
+  if (policy.expectedAccounts !== undefined)
+    throw new HttpRequestError("invalid_input", "expectedAccounts belongs only to token creation options.");
+  const bindings = readExpectedAccounts(options.expectedAccounts);
+  if (
+    bindings &&
+    (!isScope(options.scope) ||
+      !bindings.every(({ connectionId }) => policy.allowedConnections?.includes(connectionId)))
+  ) {
+    throw new HttpRequestError(
+      "invalid_input",
+      "expectedAccounts requires a scope and every bound ID in allowedConnections.",
+    );
+  }
+  return bindings;
+}
+
 interface CreateTokenOptions {
+  expectedAccounts?: ExpectedAccount[];
   /** Fixed for the life of the token; rotate the token to change it. */
   scope?: string;
   /** Lets the token start connections and read them in its own scope without the administrator token. */
@@ -67,6 +88,7 @@ export class RuntimeTokenService {
     },
     options: CreateTokenOptions = {},
   ): Promise<RuntimeTokenCreation> {
+    const expectedAccounts = checkAccountBindings(options, policy);
     const token = `${tokenPrefix}${randomBytes(32).toString("base64url")}`;
     const now = new Date().toISOString();
     const record: RuntimeTokenRecord = {
@@ -81,6 +103,7 @@ export class RuntimeTokenService {
       allowedGit: policy.allowedGit ?? [],
       createdAt: now,
       scope: options.scope,
+      expectedAccounts,
       allowConnect: options.allowConnect ? true : undefined,
     };
     await this.store.add(record);
@@ -96,6 +119,10 @@ export class RuntimeTokenService {
   }
 
   async updateTokenPolicy(id: string, policy: TokenPolicy): Promise<RuntimeTokenSummary | undefined> {
+    // These attributes are immutable, so concurrent policy edits cannot change the fence.
+    const current = await this.store.findById(id);
+    if (!current) return undefined;
+    checkAccountBindings(current, policy);
     const record = await this.store.updatePolicy(id, policy);
     return record ? summarizeRuntimeToken(record) : undefined;
   }
@@ -148,6 +175,7 @@ export function runtimeGrantFromToken(record: RuntimeTokenRecord): RuntimeGrant 
     allowedTriggers: record.allowedTriggers ?? [],
     allowedGit: record.allowedGit ?? [],
     scope: record.scope,
+    expectedAccounts: record.expectedAccounts,
   };
 }
 
@@ -164,6 +192,7 @@ export function summarizeRuntimeToken(record: RuntimeTokenRecord): RuntimeTokenS
     createdAt: record.createdAt,
     lastUsedAt: record.lastUsedAt,
     scope: record.scope,
+    expectedAccounts: record.expectedAccounts,
     allowConnect: record.allowConnect,
   };
 }

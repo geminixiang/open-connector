@@ -1,4 +1,4 @@
-import type { GitGrant, PolicyRules, TokenPolicy } from "../../core/action-policy.ts";
+import type { ExpectedAccount, GitGrant, PolicyRules, TokenPolicy } from "../../core/action-policy.ts";
 import type { JsonRequestBody } from "./http-utils.ts";
 
 import { Buffer } from "node:buffer";
@@ -9,6 +9,36 @@ import { HttpRequestError } from "./http-utils.ts";
 export const policyRequestMaxBytes: number = 256 * 1024;
 export const policyRuleMaxBytes: number = 256;
 export const policyRuleListMaxItems: number = 128;
+
+export function readExpectedAccounts(value: unknown): ExpectedAccount[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.length || value.length > policyRuleListMaxItems) {
+    throw invalidInput(`expectedAccounts must contain 1 to ${policyRuleListMaxItems} bindings.`);
+  }
+  const seen = new Set<string>();
+  return Array.from(value, (item) => {
+    const entry = optionalRecord(item);
+    const connectionId = optionalString(entry?.connectionId);
+    const accountId = optionalString(entry?.accountId);
+    if (
+      !entry ||
+      Object.keys(entry).some((key) => key !== "connectionId" && key !== "accountId") ||
+      !Object.hasOwn(entry, "connectionId") ||
+      !Object.hasOwn(entry, "accountId") ||
+      !connectionId ||
+      connectionId !== entry.connectionId ||
+      !accountId ||
+      accountId !== entry.accountId ||
+      Buffer.byteLength(accountId) > policyRuleMaxBytes ||
+      Buffer.byteLength(connectionId) > policyRuleMaxBytes ||
+      seen.has(connectionId)
+    ) {
+      throw invalidInput("expectedAccounts requires a unique connectionId and an exact accountId per entry.");
+    }
+    seen.add(connectionId);
+    return { connectionId, accountId };
+  });
+}
 
 function readGitGrants(value: unknown): GitGrant[] {
   if (value === undefined) return [];

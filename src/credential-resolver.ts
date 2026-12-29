@@ -9,6 +9,24 @@ import { measureExecutionPhase } from "./core/execution-timing.ts";
 import { verifiedCloudAccount } from "./oauth/verified-account.ts";
 import { withProviderHttpDispatchResult } from "./providers/provider-runtime.ts";
 
+interface PendingRefresh {
+  connection: StoredLocalConnection;
+  result: Promise<OAuthCredential>;
+}
+
+// Refresh work is shared across callers, so it must never run one caller's grant checks.
+// A replacement account cannot be joined or refreshed under the original authorization,
+// even if a provider reused token material. Keep the single-flight key unchanged.
+function sameOAuthAccount(left: StoredLocalConnection, right: StoredLocalConnection): boolean {
+  return (
+    left.scope === right.scope &&
+    left.credential.authType === "oauth2" &&
+    right.credential.authType === "oauth2" &&
+    left.credential.profile.accountId === right.credential.profile.accountId &&
+    left.credential.metadata.providerAccountVerified === right.credential.metadata.providerAccountVerified
+  );
+}
+
 interface CredentialResolverOptions {
   store: IConnectionStore;
   oauthCredentials?: IOAuthCredentialRefresher;
@@ -49,7 +67,7 @@ export class CredentialResolver {
   private readonly store: IConnectionStore;
   private readonly oauthCredentials?: IOAuthCredentialRefresher;
   private readonly providerHttpDispatch?: ProviderHttpDispatchOptions;
-  private readonly oauthCredentialRefreshes = new Map<string, Promise<OAuthCredential>>();
+  private readonly oauthCredentialRefreshes = new Map<string, PendingRefresh>();
   private readonly disconnectingConnections = new Set<string>();
 
   constructor(options: CredentialResolverOptions) {
@@ -104,11 +122,11 @@ export class CredentialResolver {
       const key = JSON.stringify([binding.grantId, revision]);
       const pending = this.oauthCredentialRefreshes.get(key);
       if (pending) {
-        await pending;
+        await pending.result;
         continue;
       }
       const refresh = this.refreshGrant(store, binding, revision, credential, connection.service, refresher);
-      this.oauthCredentialRefreshes.set(key, refresh);
+      this.oauthCredentialRefreshes.set(key, { connection, result: refresh });
       try {
         await refresh;
       } finally {
@@ -156,7 +174,7 @@ export class CredentialResolver {
   getPendingRefresh(connection: StoredLocalConnection): Promise<OAuthCredential> | undefined {
     const credential = connection.credential;
     return credential.authType === "oauth2"
-      ? this.oauthCredentialRefreshes.get(oauthRefreshKey(connection.id, credential))
+      ? this.oauthCredentialRefreshes.get(oauthRefreshKey(connection.id, credential))?.result
       : undefined;
   }
 
@@ -216,15 +234,18 @@ export class CredentialResolver {
       const refreshKey = oauthRefreshKey(connection.id, credential);
       const currentRefresh = this.oauthCredentialRefreshes.get(refreshKey);
       if (currentRefresh) {
-        return currentRefresh;
+        if (!sameOAuthAccount(connection, currentRefresh.connection)) {
+          throw new ConnectionError("connection_not_found", "The connection changed before OAuth refresh.");
+        }
+        return currentRefresh.result;
       }
 
       const refresh = this.refreshOAuthCredential(connection, credential, refresher);
-      this.oauthCredentialRefreshes.set(refreshKey, refresh);
+      this.oauthCredentialRefreshes.set(refreshKey, { connection, result: refresh });
       try {
         return await refresh;
       } finally {
-        if (this.oauthCredentialRefreshes.get(refreshKey) === refresh) {
+        if (this.oauthCredentialRefreshes.get(refreshKey)?.result === refresh) {
           this.oauthCredentialRefreshes.delete(refreshKey);
         }
       }
@@ -244,6 +265,7 @@ export class CredentialResolver {
       selected?.source === "saas" ||
       selected?.id !== connection.id ||
       selected.credential.authType !== "oauth2" ||
+      !sameOAuthAccount(connection, selected) ||
       selected.credential.accessToken !== credential.accessToken ||
       selected.credential.refreshToken !== credential.refreshToken ||
       selected.credential.metadata.oauthAuthorizationId !== credential.metadata.oauthAuthorizationId
@@ -290,6 +312,9 @@ export class CredentialResolver {
         current?.source === "saas" ||
         current?.id !== id ||
         current.credential.authType !== "oauth2" ||
+        // A merge retains the current profile. Never relabel a different account's token.
+        !sameOAuthAccount(selected, current) ||
+        !sameOAuthAccount(target, current) ||
         current.credential.refreshToken !== spent.refreshToken ||
         current.credential.metadata.oauthAuthorizationId !== spent.metadata.oauthAuthorizationId
       ) {

@@ -304,7 +304,7 @@ export function connectionStoreTests(getDatabase: () => RuntimeDatabase): void {
     expect(replaced.scope).toBe("tenant-a");
   });
 
-  it("persists a runtime token's scope and allowConnect flag", async () => {
+  it("persists a runtime token's scope, account bindings and allowConnect flag", async () => {
     const store = getDatabase().runtimeTokenStore;
     const base = {
       name: "tenant",
@@ -316,6 +316,13 @@ export function connectionStoreTests(getDatabase: () => RuntimeDatabase): void {
       createdAt: new Date().toISOString(),
     };
     await store.add({ ...base, id: "token-connect", tokenHash: "hash-connect", scope: "tenant-a", allowConnect: true });
+    const expectedAccounts = [{ connectionId: "work", accountId: "fixture" }];
+    const restricted = { ...base, allowedConnections: ["work"], scope: "tenant-a" };
+    await store.add({ ...restricted, id: "token-bound", tokenHash: "hash-bound", expectedAccounts });
+    await expect(
+      store.updatePolicy("token-bound", { ...restricted, allowedActions: ["example.read"] }),
+    ).resolves.toMatchObject({ expectedAccounts });
+    await expect(store.findByHash("hash-bound")).resolves.toMatchObject({ expectedAccounts });
     await store.add({ ...base, id: "token-plain", tokenHash: "hash-plain", scope: "tenant-a" });
     await store.add({ ...base, id: "token-open", tokenHash: "hash-open" });
 
