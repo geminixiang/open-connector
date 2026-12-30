@@ -64,17 +64,26 @@ it("propagates cancellation to the work and the source stream", async () => {
   expect(release).toHaveBeenCalled();
 });
 
-it("does not expose provider diagnostics to a download consumer on mid-body failure", async () => {
-  const { trackTransfer } = await import("./response-lifecycle.ts");
-  const release = vi.fn();
-  const controller = new AbortController();
-  const body = new ReadableStream<Uint8Array>({
-    pull(c) {
-      c.error(new Error("synthetic internal diagnostic"));
-    },
-  });
-  const response = releaseAfterResponse(trackTransfer(new Response(body)), controller, release);
-  await expect(response.arrayBuffer()).rejects.toThrow(/^Transfer interrupted$/);
-  expect(controller.signal.aborted).toBe(true);
-  expect(release).toHaveBeenCalledOnce();
-});
+it.each(["throws", "rejects"])(
+  "does not expose transfer diagnostics when the interruption handler %s",
+  async (mode) => {
+    const { trackTransfer } = await import("./response-lifecycle.ts");
+    const release = vi.fn();
+    const controller = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        c.error(new Error("synthetic internal diagnostic"));
+      },
+    });
+    const interrupted = vi.fn(() => {
+      if (mode === "rejects") return Promise.reject(new Error("host diagnostic"));
+      throw new Error("host diagnostic");
+    });
+    const response = releaseAfterResponse(trackTransfer(new Response(body)), controller, release, interrupted);
+    await expect(response.arrayBuffer()).rejects.toThrow(/^Transfer interrupted$/);
+    expect(interrupted).toHaveBeenCalledOnce();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(controller.signal.aborted).toBe(true);
+    expect(release).toHaveBeenCalledOnce();
+  },
+);

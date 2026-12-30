@@ -128,6 +128,7 @@ export interface ConnectorRuntime {
   readonly runtimeAuthConfigured: boolean;
   /** Cancellation follows SSE bodies until they end. */
   fetch(request: Request): Promise<Response>;
+  fetch(request: Request, onTransferError: () => void): Promise<Response>;
   /** Abort active requests, wait for their handlers, and close owned resources. Safe to call repeatedly. */
   close(): Promise<void>;
 }
@@ -277,7 +278,7 @@ export async function createConnectorRuntime(options: ConnectorRuntimeOptions): 
     let closing: Promise<void> | undefined;
     return {
       runtimeAuthConfigured,
-      fetch(request) {
+      fetch(request: Request, onTransferError?: () => void) {
         if (closing) return Promise.resolve(Response.json({ error: "runtime_closed" }, { status: 503 }));
         const url = new URL(request.url);
         if (mountPath && url.pathname !== mountPath && !url.pathname.startsWith(`${mountPath}/`))
@@ -310,7 +311,12 @@ export async function createConnectorRuntime(options: ConnectorRuntimeOptions): 
           .then(
             (produced) => {
               if (released) return produced;
-              return releaseAfterResponse(produced, controller, release);
+              return releaseAfterResponse(
+                produced,
+                controller,
+                release,
+                typeof onTransferError === "function" ? onTransferError : undefined,
+              );
             },
             (error) => {
               release();

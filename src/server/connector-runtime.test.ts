@@ -594,7 +594,7 @@ describe("headless runtime", () => {
     // The standalone host sets Content-Length only for a response it can read without a stream; wrapping every
     // response in a new stream would turn JSON replies into chunked ones.
     runtime = await createConnectorRuntime(await fixture());
-    const server = serve({ fetch: (incoming) => runtime!.fetch(incoming), hostname: "127.0.0.1", port: 0 });
+    const server = serve({ fetch: runtime.fetch, hostname: "127.0.0.1", port: 0 });
     try {
       await once(server, "listening");
       const address = server.address();

@@ -1,6 +1,6 @@
 import type { ConnectorRuntime, ConnectorTransitFileOptions } from "./connector-runtime.ts";
 import type { OAuthServerSettings } from "./oauth/settings.ts";
-import type { ServerType } from "@hono/node-server";
+import type { ServerType, HttpBindings } from "@hono/node-server";
 
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
@@ -125,7 +125,10 @@ async function main(): Promise<void> {
     // The console is a host of the same request handler that embedded applications consume.
     const app = new Hono();
     app.use("*", async (context, next) => {
-      const response = await runtime.fetch(context.req.raw);
+      const { outgoing } = context.env as HttpBindings;
+      const response = await runtime.fetch(context.req.raw, () => {
+        outgoing.destroy();
+      });
       if (response.status === 404 && isConsoleShellRequest(context.req.path, context.req.method)) {
         await response.body?.cancel();
         await next();
