@@ -138,6 +138,7 @@ it("applies a narrower repository list to the next download without reconnecting
   const first = await download(token);
   expect(first.status).toBe(200);
   expect(first.headers.get("content-type")).toBe("application/octet-stream");
+  expect(first.headers.get("x-oo-connector-content-type")).toBe("application/json");
   expect(await first.json()).toEqual({ name: "@bound/name" });
   expect(upstream).toHaveBeenCalledOnce();
   await configure(retained);
@@ -171,6 +172,8 @@ it("dispatches HEAD as HEAD with no body and rechecks the operator list before e
   const response = await download(token, "private", "HEAD");
   expect(response.status).toBe(200);
   expect(response.headers.get("content-length")).toBe("123");
+  expect(response.headers.get("content-type")).toBe("application/octet-stream");
+  expect(response.headers.get("x-oo-connector-content-type")).toBe("application/json");
   expect(response.body).toBeNull();
   expect(upstream).toHaveBeenCalledOnce();
   await configure(retained);

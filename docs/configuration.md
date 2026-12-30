@@ -142,6 +142,7 @@ Live read-only requests verified npm tarball and Python wheel paths and redirect
 ### Artifact downloads
 
 - **Account pin**: Send `X-OO-Connector-Expected-Account` as above to reject a changed subject. Existing download clients can omit it.
+- **Package metadata**: Successful Google Cloud downloads keep the safe `application/octet-stream` response type. Package clients can use `X-OO-Connector-Content-Type` to distinguish the provider-validated index and artifact types.
 - **Repository allowlist**: Set `extra.garRepositories`. This does not enable repository metadata reads.
 - **Tenant-scoped runtime grant**: Restrict to a single explicit `allowedConnections` ID, `allowedProxies: ["download:google_cloud"]` only, wildcard `blockedActions` (`*`), and no triggers or connect. Both deployment and runtime must allow the service and download permission.
 - **Endpoint and limits**: `GET` or `HEAD` `/v1/download/google_cloud/{connection}/{registry-host}/{project}/{repository}/{artifact-path}`. No `Range`, JSON proxy, or generic Cloud access. Allows one same-origin, same-repository `307` for npm tarballs and Python wheels, 64 MiB tgz/wheel, 8 MiB metadata, and 120 s idle timeout. Verify integrity via trusted lockfiles.

@@ -81,7 +81,7 @@ export function createDownloadRoutes(options: DownloadOptions, getPolicy: Policy
           const response = await transfer.send({ getCredential: selected.getCredential, signal });
           if (kind === "read") return Response.json(response, { headers: { "x-content-type-options": "nosniff" } });
           if (!(response instanceof Response)) return c.body(null, 502);
-          return trackTransfer(await downloadResponse(response, method));
+          return trackTransfer(await downloadResponse(response, method, service));
         });
       } catch (error) {
         if (error instanceof ProviderDispatchRequestError) throw error;
@@ -112,7 +112,7 @@ export function createDownloadRoutes(options: DownloadOptions, getPolicy: Policy
   return app;
 }
 
-async function downloadResponse(response: Response, method: string): Promise<Response> {
+async function downloadResponse(response: Response, method: string, service: string): Promise<Response> {
   const { status, body } = response;
   if (response.headers.has("content-encoding") || ![200, 206, 304].includes(status)) {
     await body?.cancel().catch(() => undefined);
@@ -126,6 +126,8 @@ async function downloadResponse(response: Response, method: string): Promise<Res
     "x-content-type-options": "nosniff",
     "cache-control": "private, no-store",
   });
+  const mediaType = response.headers.get("content-type");
+  if (service === "google_cloud" && mediaType) headers.set("x-oo-connector-content-type", mediaType);
   for (const name of ["content-length", "content-range", "etag", "last-modified", "accept-ranges"]) {
     const value = response.headers.get(name);
     if (value !== null) headers.set(name, value);
