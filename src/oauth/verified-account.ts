@@ -16,3 +16,7 @@ export function verifiedCloudAccount(
     return;
   return { subject, email: proof.email };
 }
+
+export function isCloudService(service: string): boolean {
+  return service === "google_cloud" || service === "google_cloud_mcp";
+}

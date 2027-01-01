@@ -61,10 +61,11 @@ export interface McpToolOptions extends McpToolListOptions {
   redirect?: RequestRedirect;
   terminateSession?: boolean;
   maxResponseBytes?: number;
+  maxSessionBytes?: number;
 }
 export async function withMcpToolClient<T>(input: McpToolOptions, run: (client: Client) => Promise<T>): Promise<T> {
   const fetcher = input.fetcher ?? providerFetch;
-  const limitedFetcher = createLimitedMcpFetch(fetcher, input.service, input.maxResponseBytes);
+  const limitedFetcher = createLimitedMcpFetch(fetcher, input.service, input.maxResponseBytes, input.maxSessionBytes);
   return withMcpClient(
     {
       endpoint: new URL(input.endpoint),
@@ -85,9 +86,17 @@ function createLimitedMcpFetch(
   fetcher: ProviderFetch,
   service: string,
   maxResponseBytes: number | undefined,
+  maxSessionBytes?: number,
 ): FetchLike {
-  if (maxResponseBytes === undefined) return fetcher;
-  return async (url, init) => limitMcpResponse(await fetcher(url, init), service, maxResponseBytes);
+  if (maxResponseBytes === undefined && maxSessionBytes === undefined) return fetcher;
+  const budget = maxSessionBytes === undefined ? undefined : { remaining: maxSessionBytes };
+  return async (url, init) =>
+    limitMcpResponse(
+      await fetcher(url, init),
+      service,
+      Math.min(maxResponseBytes ?? Infinity, budget?.remaining ?? Infinity),
+      budget,
+    );
 }
 interface ListMcpToolsOptions {
   includeMetadata?: boolean;
@@ -180,7 +189,7 @@ export async function callMcpTool(input: CallMcpToolOptions): Promise<unknown> {
   });
 }
 
-async function limitMcpResponse(response: Response, service: string, maxBytes: number) {
+async function limitMcpResponse(response: Response, service: string, maxBytes: number, budget?: { remaining: number }) {
   const contentLength = Number(response.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
@@ -194,6 +203,8 @@ async function limitMcpResponse(response: Response, service: string, maxBytes: n
   const body = response.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
+        if (budget && (budget.remaining -= chunk.byteLength) < 0)
+          throw new ProviderRequestError(502, "MCP session response limit exceeded.");
         receivedBytes += chunk.byteLength;
         if (receivedBytes > maxBytes) {
           throw createMcpResponseTooLargeError(service, maxBytes);

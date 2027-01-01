@@ -10,7 +10,7 @@ import { providerFetch } from "../providers/provider-runtime.ts";
 import { readOAuthClientConfigMetadata, resolveOAuthClientSnapshot } from "./oauth-client-config-service.ts";
 import { readOAuthScopes } from "./oauth-scopes.ts";
 import { expiresAtFromLifetime, requestRefreshToken, requestTokenRevocation } from "./oauth-token.ts";
-import { verifiedCloudAccount } from "./verified-account.ts";
+import { isCloudService, verifiedCloudAccount } from "./verified-account.ts";
 
 /**
  * What a disconnect did about token revocation at the provider: `done` when the
@@ -65,7 +65,7 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
         ? new ConnectionError("oauth_reauth_required", `OAuth authorization is no longer valid. Reconnect ${service}.`)
         : new ConnectionError("oauth_token_refresh_failed", message);
     const providerOAuth = await this.providerLoader?.loadProviderOAuthRuntime?.(service);
-    const cloud = service === "google_cloud";
+    const cloud = isCloudService(service);
     const prior = cloud ? verifiedCloudAccount(credential.profile.accountId, credential.verifiedAccount) : undefined;
     if (cloud && (!providerOAuth?.refreshAccessToken || !prior)) {
       throw new ConnectionError("oauth_reauth_required", "Reconnect Google Cloud to verify the account.");

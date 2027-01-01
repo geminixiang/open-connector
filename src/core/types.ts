@@ -412,6 +412,7 @@ export type TransitFileWriter = TransitFileStore;
  * depending on a concrete storage implementation.
  */
 export interface ExecutionContext {
+  oauthClient?: { clientId: string; extra: Readonly<Record<string, string>> };
   /** Resolve the credential currently configured for a provider service id. */
   getCredential(service: string): Promise<ResolvedCredential | undefined>;
   /** Optional local temporary file storage for actions that produce downloadable files. */

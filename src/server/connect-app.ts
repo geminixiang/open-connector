@@ -178,6 +178,7 @@ export async function createConnectApp(options: ConnectAppOptions): Promise<Conn
     marketplace,
   });
   const actions = new ActionRunner({
+    oauthClientConfigs,
     network,
     providerHttpDispatch: options.providerHttpDispatch,
     catalog,

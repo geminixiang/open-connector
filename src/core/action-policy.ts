@@ -309,6 +309,10 @@ export class ActionPolicySnapshot {
     return { allowed: true, checks };
   }
 
+  pinsAccount(id: string): boolean {
+    return this.expectedAccounts.has(id);
+  }
+
   get hasAccountBindings(): boolean {
     return this.expectedAccounts.size > 0;
   }

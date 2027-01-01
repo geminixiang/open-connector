@@ -4,7 +4,7 @@ import type { IOAuthClientConfigStore, OAuthClientConfig } from "./oauth-client-
 import { describe, expect, it } from "vitest";
 import { createCatalogStore } from "../catalog-store.ts";
 import { readOAuthClientEnvironment } from "./oauth-client-config-environment.ts";
-import { OAuthClientConfigService } from "./oauth-client-config-service.ts";
+import { OAuthClientConfigService, resolveOAuthClientSnapshot } from "./oauth-client-config-service.ts";
 
 describe("OAuthClientConfigService", () => {
   it("preserves omitted secrets only for the same client and supports explicit rotation and clearing", async () => {
@@ -623,3 +623,80 @@ class MemoryOAuthClientConfigStore implements IOAuthClientConfigStore {
     return [...this.configs.values()];
   }
 }
+
+it.each(["google_cloud", "google_cloud_mcp"])(
+  "cannot reuse the GAR OAuth client for Cloud MCP (%s first)",
+  async (first) => {
+    const store = new MemoryOAuthClientConfigStore();
+    const services = ["google_cloud", "google_cloud_mcp"];
+    const clients = new OAuthClientConfigService({
+      catalog: createCatalogStore(services.map((id) => oauthProvider(id))),
+      origin: "https://example.invalid",
+      store,
+    });
+    const config = { clientId: "shared", clientSecret: "fixture" };
+    await clients.upsertConfig({ service: first, ...config });
+    await expect(clients.upsertConfig({ service: services.find((id) => id !== first)!, ...config })).rejects.toThrow(
+      /distinct/,
+    );
+    for (const service of services) await store.set({ service, ...config, extra: {}, secretExtra: {} });
+    expect(await clients.getConfig("google_cloud_mcp")).toBeUndefined();
+    expect((await clients.getSummary("google_cloud_mcp")).configured).toBe(false);
+    expect((await clients.listConfigs()).find((row) => row.service === "google_cloud_mcp")?.configured).toBe(false);
+    expect(await clients.getConfig("google_cloud")).toBeDefined();
+  },
+);
+
+it("one local operator cannot race the two Cloud services into an apparently valid shared client", async () => {
+  const store = new MemoryOAuthClientConfigStore();
+  const services = ["google_cloud", "google_cloud_mcp"];
+  const clients = new OAuthClientConfigService({
+    catalog: createCatalogStore(services.map((id) => oauthProvider(id))),
+    origin: "https://example.invalid",
+    store,
+  });
+  const results = await Promise.allSettled(
+    services.map((service) => clients.upsertConfig({ service, clientId: "shared", clientSecret: "fixture" })),
+  );
+  expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+  expect(await store.list()).toHaveLength(1);
+  for (const service of services) {
+    await expect(clients.upsertConfig({ service, clientId: "shared", clientRef: "other" })).rejects.toThrow(
+      /cannot reuse/,
+    );
+    expect(
+      await clients.resolveReference({
+        service,
+        clientId: "",
+        clientRef: "other",
+        clientSecret: "",
+        extra: {},
+        secretExtra: {},
+      }),
+    ).toBeUndefined();
+  }
+});
+
+it("checks MCP client availability without changing a callback's consent-time redirect", async () => {
+  const service = "google_cloud_mcp";
+  const configs = new OAuthClientConfigService({
+    catalog: createCatalogStore([oauthProvider(service)]),
+    origin: "https://example.invalid",
+    store: new MemoryOAuthClientConfigStore(),
+  });
+  const input = { service, clientId: "initial", clientSecret: "first", redirectUri: "https://example.invalid/current" };
+  await configs.upsertConfig(input);
+  const snapshot = {
+    ...input,
+    clientSecret: "former",
+    redirectUri: "https://example.invalid/old",
+    extra: {},
+    secretExtra: {},
+  };
+  expect(await resolveOAuthClientSnapshot(configs, service, snapshot)).toMatchObject({
+    redirectUri: snapshot.redirectUri,
+    clientSecret: "first",
+  });
+  await configs.upsertConfig({ ...input, clientId: "other" });
+  expect(await resolveOAuthClientSnapshot(configs, service, snapshot)).toBeUndefined();
+});

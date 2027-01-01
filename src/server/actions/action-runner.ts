@@ -6,6 +6,7 @@ import type { RuntimeExecutionOptions } from "../../core/runtime-execution.ts";
 import type { RuntimeLogger, ExecutionContext, ExecutionResult, TransitFileWriter } from "../../core/types.ts";
 import type { ExecutionTarget } from "../../execution-target.ts";
 import type { MarketplaceService } from "../../marketplace/marketplace-service.ts";
+import type { OAuthClientConfigService } from "../../oauth/oauth-client-config-service.ts";
 import type { IProviderLoader } from "../../providers/provider-loader.ts";
 import type { SaasExecutionService } from "../../saas/saas-execution-service.ts";
 import type {
@@ -34,6 +35,7 @@ import { bindTransitFilesToScope } from "../files/transit-file-store.ts";
 import { createRunLogRedaction, safeRunLogError, summarizeForRunLog } from "./run-log-summary.ts";
 
 interface ActionRunnerOptions extends RuntimeExecutionOptions {
+  oauthClientConfigs?: Pick<OAuthClientConfigService, "getSummary">;
   catalog: CatalogStore;
   providerLoader: IProviderLoader;
   connections: ConnectionService;
@@ -117,7 +119,8 @@ export class ActionRunner {
     this.options.logger?.info(logContext, "action run started");
     // Resolve and summarize input before the action runs: an executor may change the input object it receives.
     const redaction = createRunLogRedaction(input.input, input.redactInputPaths);
-    const inputSummary = summarizeForRunLog(input.input, redaction.input);
+    const cloudMcp = action.service === "google_cloud_mcp";
+    const inputSummary = cloudMcp ? undefined : summarizeForRunLog(input.input, redaction.input);
     const startedAtMs = Date.now();
     const startedAt = new Date(startedAtMs).toISOString();
     let policy: ActionPolicyDecision = input.policy.evaluate(action);
@@ -149,6 +152,16 @@ export class ActionRunner {
               policy: input.policy,
               signal: input.signal,
             });
+            if (cloudMcp) {
+              const client = await this.options.oauthClientConfigs?.getSummary(action.service);
+              if (connection.kind !== "local" || !client?.configured || !client.clientId)
+                throw new ExecutionError(
+                  "connection_not_allowed",
+                  "Configure a dedicated Google Cloud MCP client.",
+                  "forbidden",
+                );
+              context.oauthClient = { clientId: client.clientId, extra: client.extra };
+            }
             const executor =
               action.execution.locallyExecutable && connection.kind === "local"
                 ? await measureExecutionPhase("executorLoadMs", () =>
@@ -248,7 +261,7 @@ export class ActionRunner {
       ...(input.scope === undefined ? {} : { scope: input.scope }),
       policy,
       inputSummary,
-      outputSummary: result.ok ? summarizeForRunLog(result.output, redaction.output) : undefined,
+      outputSummary: result.ok && !cloudMcp ? summarizeForRunLog(result.output, redaction.output) : undefined,
       ...auditError,
     };
 

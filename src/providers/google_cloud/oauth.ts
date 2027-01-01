@@ -42,21 +42,26 @@ export const credentialValidators: Required<Pick<CredentialValidators, "oauth2">
   },
 };
 
-export const oauth: Required<Pick<ProviderOAuthRuntime, "refreshAccessToken" | "revokeAccessToken">> = {
-  revokeAccessToken,
-  async refreshAccessToken({ clientConfig, refreshToken, fetcher, createError, metadata }) {
-    if (clientConfig.service !== "google_cloud" || metadata.oauthClientId !== clientConfig.clientId) {
-      throw createError("Reconnect Google Cloud with its original OAuth client.");
-    }
-    const refreshed = await requestRefreshToken({
-      clientId: clientConfig.clientId,
-      clientSecret: clientConfig.clientSecret,
-      tokenUrl: googleCloudTokenUrl,
-      tokenEndpointAuthMethod: "client_secret_post",
-      refreshToken,
-      createError,
-    });
-    refreshed.verifiedAccount = await readCloudAccount(refreshed.accessToken, { fetcher });
-    return refreshed;
-  },
-};
+export function cloudOAuth(
+  service: "google_cloud" | "google_cloud_mcp",
+): Required<Pick<ProviderOAuthRuntime, "refreshAccessToken" | "revokeAccessToken">> {
+  return {
+    revokeAccessToken,
+    async refreshAccessToken({ clientConfig, refreshToken, fetcher, createError, metadata }) {
+      if (clientConfig.service !== service || metadata.oauthClientId !== clientConfig.clientId) {
+        throw createError("Reconnect Google Cloud with its original OAuth client.");
+      }
+      const refreshed = await requestRefreshToken({
+        clientId: clientConfig.clientId,
+        clientSecret: clientConfig.clientSecret,
+        tokenUrl: googleCloudTokenUrl,
+        tokenEndpointAuthMethod: "client_secret_post",
+        refreshToken,
+        createError,
+      });
+      refreshed.verifiedAccount = await readCloudAccount(refreshed.accessToken, { fetcher });
+      return refreshed;
+    },
+  };
+}
+export const oauth: ReturnType<typeof cloudOAuth> = cloudOAuth("google_cloud");

@@ -229,6 +229,11 @@ export class OAuthClientConfigService {
     return providers
       .map(({ service, auth }) => {
         const summary = this.toSummary(service, auth, this.resolveConfig(service, configured.get(service)));
+        if (service === "google_cloud_mcp" && summary.clientId) {
+          const gar = this.resolveConfig("google_cloud", configured.get("google_cloud"));
+          if (gar.config?.clientId === summary.clientId)
+            return this.toSummary(service, auth, { config: undefined, source: null });
+        }
         if (!this.clients || auth.clientFamily !== "google" || !this.supportsReuse(service)) return summary;
         return {
           ...summary,
@@ -270,7 +275,18 @@ export class OAuthClientConfigService {
     return { ...config, clientSecret: "", useDeploymentSecret: true };
   }
 
+  private cloudSave: Promise<void> = Promise.resolve();
   async upsertConfig(input: SaveOAuthClientConfigInput): Promise<OAuthClientConfigSummary> {
+    if (input.service !== "google_cloud" && input.service !== "google_cloud_mcp") return this.saveConfig(input);
+    const save = this.cloudSave.then(() => this.saveConfig(input));
+    this.cloudSave = save.then(
+      () => undefined,
+      () => undefined,
+    );
+    return save;
+  }
+
+  private async saveConfig(input: SaveOAuthClientConfigInput): Promise<OAuthClientConfigSummary> {
     this.assertNotFromEnvironment(input.service);
     const previous = await this.getConfig(input.service);
     const sameClient = previous?.clientId === input.clientId.trim();
@@ -290,7 +306,17 @@ export class OAuthClientConfigService {
       clientSecret: input.clientSecret ?? (sameClient ? previous?.clientSecret : undefined),
       secretExtra,
     });
+    if (input.service === "google_cloud" || input.service === "google_cloud_mcp") {
+      const sibling = input.service === "google_cloud" ? "google_cloud_mcp" : "google_cloud";
+      const other = this.environmentClients.get(sibling)?.config ?? (await this.store.get(sibling));
+      if (other?.clientId === config.clientId)
+        throw new OAuthClientConfigError(
+          "invalid_input",
+          "Google Cloud MCP and Artifact Registry require distinct OAuth clients.",
+        );
+    }
     await this.store.set(config);
+    if (input.service === "google_cloud_mcp") return this.getSummary(input.service);
     return this.toSummary(input.service, this.getOAuthDefinition(input.service), { config, source: "stored" });
   }
 
@@ -480,7 +506,12 @@ export class OAuthClientConfigService {
   /** The environment client of a service, which shadows its stored config, else the stored config. */
   private async readConfig(service: string): Promise<ResolvedOAuthClientConfig> {
     const stored = this.environmentClients.has(service) ? undefined : await this.store.get(service);
-    return this.resolveConfig(service, stored?.clientRef ? await this.resolveReference(stored) : stored);
+    const current = this.resolveConfig(service, stored?.clientRef ? await this.resolveReference(stored) : stored);
+    if (service === "google_cloud_mcp" && current.config) {
+      const gar = await this.readConfig("google_cloud");
+      if (gar.config?.clientId === current.config.clientId) return { config: undefined, source: null };
+    }
+    return current;
   }
 
   private resolveConfig(service: string, stored: OAuthClientConfig | undefined): ResolvedOAuthClientConfig {
@@ -587,6 +618,11 @@ export async function resolveOAuthClientSnapshot(
   service: string,
   snapshot?: OAuthClientSnapshot,
 ): Promise<OAuthClientConfig | undefined> {
+  if (service === "google_cloud_mcp" && snapshot) {
+    const current = await configs.getConfig(service);
+    if (snapshot.clientRef || current?.clientId !== snapshot.clientId) return undefined;
+    return { ...snapshot, clientSecret: current.clientSecret };
+  }
   if (snapshot?.clientRef) return configs.resolveReference(snapshot);
   if (snapshot && !snapshot.useDeploymentSecret) return snapshot;
   const current = await configs.getConfig(service);

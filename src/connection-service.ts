@@ -33,7 +33,7 @@ import { apiKeyCredentialFields } from "./core/provider-setup.ts";
 import { CredentialResolver, isOAuthCredentialExpired } from "./credential-resolver.ts";
 import { readOAuthScopes } from "./oauth/oauth-scopes.ts";
 import { GrantRefreshInProgress } from "./oauth/provider-grant.ts";
-import { verifiedCloudAccount } from "./oauth/verified-account.ts";
+import { isCloudService, verifiedCloudAccount } from "./oauth/verified-account.ts";
 import {
   providerFetch,
   ProviderDispatchRequestError,
@@ -562,11 +562,10 @@ export class ConnectionService {
     }
 
     const validation = await this.validateOAuthCredential(service, credential, signal);
-    const verifiedAccount =
-      service === "google_cloud"
-        ? verifiedCloudAccount(validation.profile?.accountId, validation.verifiedAccount)
-        : undefined;
-    if (service === "google_cloud" && !verifiedAccount)
+    const verifiedAccount = isCloudService(service)
+      ? verifiedCloudAccount(validation.profile?.accountId, validation.verifiedAccount)
+      : undefined;
+    if (isCloudService(service) && !verifiedAccount)
       throw new ConnectionError("credential_verification_failed", "A verified Google Cloud account is required.");
     this.assertNotCancelled(signal);
     return {
@@ -622,7 +621,7 @@ export class ConnectionService {
     const stored = await this.getStoredConnection(id, within);
     const managed = this.createManagedConnectionSummary(stored);
     const proof =
-      stored.source !== "saas" && stored.service === "google_cloud" && stored.credential.authType === "oauth2"
+      stored.source !== "saas" && isCloudService(stored.service) && stored.credential.authType === "oauth2"
         ? stored.credential.verifiedAccount
         : undefined;
     return { managed, verifiedEmail: verifiedCloudAccount(managed.profile.accountId, proof)?.email };

@@ -421,6 +421,17 @@ describe("Google Cloud refresh identity", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([cloudAccount, { ...cloudAccount, subject: "other" }, { ...cloudAccount, email: "other@example.invalid" }])(
+    "checks MCP account on rotation: %j",
+    async (identity) => {
+      const service = refreshServiceWithRuntime("google_cloud_mcp", {
+        refreshAccessToken: async () => refreshedCredential(identity),
+      });
+      const refresh = service.refresh("google_cloud_mcp", expiredCloudCredential());
+      if (identity === cloudAccount) await expect(refresh).resolves.toMatchObject({ verifiedAccount: cloudAccount });
+      else await expectReauthorization(refresh);
+    },
+  );
   it.each([
     { reason: "the same subject changes email", proof: { ...cloudAccount, email: "changed@example.invalid" } },
     { reason: "another subject presents the same email", proof: { ...cloudAccount, subject: "other-subject" } },

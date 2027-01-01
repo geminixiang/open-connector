@@ -6,7 +6,7 @@ import type { GrantBinding, GrantReference, ProviderGrantStore } from "./oauth/p
 
 import { ConnectionError } from "./connection-error.ts";
 import { measureExecutionPhase } from "./core/execution-timing.ts";
-import { verifiedCloudAccount } from "./oauth/verified-account.ts";
+import { isCloudService, verifiedCloudAccount } from "./oauth/verified-account.ts";
 import { withProviderHttpDispatchResult } from "./providers/provider-runtime.ts";
 
 interface PendingRefresh {
@@ -200,7 +200,7 @@ export class CredentialResolver {
     const service = connection.service;
     if (
       credential.metadata.oauthReauthRequired === true ||
-      (service === "google_cloud" && !verifiedCloudAccount(credential.profile.accountId, credential.verifiedAccount))
+      (isCloudService(service) && !verifiedCloudAccount(credential.profile.accountId, credential.verifiedAccount))
     ) {
       throw new ConnectionError(
         "oauth_reauth_required",

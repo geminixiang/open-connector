@@ -40,6 +40,12 @@ export async function resolveExecutionTarget(input: ResolveExecutionTargetInput)
       if (input.operation === "git" && (!summary || summary.id !== input.connectionId)) {
         throw new ExecutionError("connection_not_found", "Git connection not found.", "not_found");
       }
+      if (input.service === "google_cloud_mcp" && (!summary || !input.policy?.pinsAccount(summary.id)))
+        throw new ExecutionError(
+          "connection_not_allowed",
+          "Google Cloud MCP requires an account-bound grant.",
+          "forbidden",
+        );
       const decision =
         input.operation === "action" || input.operation === "proxy"
           ? input.policy?.evaluateActionConnection(summary)
