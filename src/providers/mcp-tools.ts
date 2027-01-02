@@ -62,6 +62,7 @@ export interface McpToolOptions extends McpToolListOptions {
   terminateSession?: boolean;
   maxResponseBytes?: number;
   maxSessionBytes?: number;
+  protocolError?: (error: ProtocolError) => ProviderRequestError;
 }
 export async function withMcpToolClient<T>(input: McpToolOptions, run: (client: Client) => Promise<T>): Promise<T> {
   const fetcher = input.fetcher ?? providerFetch;
@@ -75,7 +76,10 @@ export async function withMcpToolClient<T>(input: McpToolOptions, run: (client: 
       headers: { "user-agent": providerUserAgent, ...input.headers },
       redirect: input.redirect,
       fetcher: createMcpDiagnosticFetch(limitedFetcher, input.transport ?? "streamable_http", input.service),
-      mapError: (error) => mapMcpError(input.service, error),
+      mapError: (error) =>
+        input.protocolError && error instanceof ProtocolError
+          ? input.protocolError(error)
+          : mapMcpError(input.service, error),
       terminateSession: input.terminateSession,
     },
     run,
@@ -204,7 +208,7 @@ async function limitMcpResponse(response: Response, service: string, maxBytes: n
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         if (budget && (budget.remaining -= chunk.byteLength) < 0)
-          throw new ProviderRequestError(502, "MCP session response limit exceeded.");
+          throw new McpResponseLimitError(502, "MCP session response limit exceeded.");
         receivedBytes += chunk.byteLength;
         if (receivedBytes > maxBytes) {
           throw createMcpResponseTooLargeError(service, maxBytes);
@@ -226,8 +230,10 @@ async function limitMcpResponse(response: Response, service: string, maxBytes: n
   return limitedResponse;
 }
 
+export class McpResponseLimitError extends ProviderRequestError {}
+
 function createMcpResponseTooLargeError(service: string, maxBytes: number) {
-  return new ProviderRequestError(
+  return new McpResponseLimitError(
     502,
     `${service} MCP response exceeds ${maxBytes} bytes`,
     undefined,

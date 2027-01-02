@@ -674,8 +674,10 @@ const regionalTemplates = [
   },
 ];
 
+const byServer = new Map(googleCloudMcpServers.map((entry) => [entry.server, entry]));
+
 export function resolveCloudMcpServer(key: string): GoogleCloudMcpServer | undefined {
-  const concrete = googleCloudMcpServers.find(({ server }) => server === key);
+  const concrete = byServer.get(key);
   if (concrete) return concrete;
   const [service, region] = key.split(".", 2);
   if (!region || region.length > 63 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(region)) return undefined;

@@ -6,6 +6,7 @@ import { optionalRecord, optionalString, optionalStringArray } from "../core/cas
 import { normalizeCredentialValues } from "../core/credential-fields.ts";
 import { oauthClientFields } from "../core/provider-setup.ts";
 import { assertPublicHttpUrl } from "../core/request.ts";
+import { parseCloudMcpPolicy } from "../providers/google_cloud_mcp/config.ts";
 
 /**
  * OAuth client configuration supplied by an open-source runtime user.
@@ -451,6 +452,8 @@ export class OAuthClientConfigService {
       }),
     };
     assertNoUnexpectedClientConfigFields(auth.clientConfigFields, submittedExtra, input.secretExtra ?? {});
+    if (service === "google_cloud_mcp")
+      parseCloudMcpPolicy(submittedExtra, (message) => new OAuthClientConfigError("invalid_input", message));
     return config;
   }
 

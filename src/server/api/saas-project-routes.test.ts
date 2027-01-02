@@ -160,6 +160,13 @@ it("projects SaaS setup inside oauthClient while preserving local configuration 
   expect(setupResponse.data).not.toHaveProperty("expectedRedirectUri");
   fetcher.mockClear();
   const configs = await (await call("/api/oauth/configs")).json();
+  expect(await (await call("/api/oauth/configs?service=example")).json()).toEqual(configs);
+  expect(await (await call("/api/oauth/configs?service=other")).json()).toEqual([]);
+  const statusPath = "/api/oauth/configs?service=example&view=status";
+  expect(await (await call(statusPath)).json()).toEqual([
+    { service: "example", configured: false, oauthSource: { mode: "saas" }, missingFields: configs[0].missingFields },
+  ]);
+  expect((await call(statusPath, "GET", undefined, "runtime")).status).not.toBe(200);
   expect(configs[0]).toMatchObject({
     configured: false,
     customClientAvailable: false,

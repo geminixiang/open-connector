@@ -45,27 +45,32 @@ export const googleCloudMcpActions: ActionDefinition[] = [
     name: "list_tools",
     operationType: "read",
     description:
-      "List one page of Google Cloud MCP tool schemas, including disabled tools. Only enabled names can be called; Google permissions still apply.",
+      "Discover Google Cloud MCP tools in one scan, or request one exact tool schema. Includes disabled tools. Only enabled names can be called; Google permissions still apply.",
     requiredScopes: [cloudPlatformScope],
     inputSchema: s.object(
-      "List tools on one configured server. Each continuation reads earlier pages in a fresh session, within the discovery byte and time limits.",
-      { server, cursor },
+      "List tools on one configured server. If schemasOmitted is true, pass the exact tool name for its schema.",
+      {
+        server,
+        tool: name,
+        prefix: s.nonEmptyString("Filter names by prefix. Use one of the returned prefixes for very large catalogs."),
+      },
       { required: ["server"] },
     ),
-    outputSchema: s.requiredObject("One page of upstream tools.", {
+    outputSchema: s.requiredObject("Upstream tools.", {
       tools: s.array(
         "Advertised tools.",
         s.requiredObject("An MCP tool and its operator policy.", {
           name,
           title: s.optional(s.string("Tool title.")),
           description: s.optional(s.string("Tool description.")),
-          inputSchema: s.unknownObject("JSON Schema for arguments."),
+          inputSchema: s.optional(s.unknownObject("JSON Schema for arguments.")),
           outputSchema: s.optional(s.unknownObject("JSON Schema for structured content.")),
           annotations: s.optional(s.unknownObject("Upstream hints, not permissions.")),
           enabled: s.boolean("Whether the operator enabled this exact tool on this server."),
         }),
       ),
-      nextCursor: s.optional(nextCursor),
+      prefixes: s.optional(s.array("Refine a large index with one of these prefixes.", name)),
+      schemasOmitted: s.optional(s.boolean("Only names and enablement fit. Request an exact tool for details.")),
     }),
     followUpActions: ["google_cloud_mcp.call_tool"],
   }),

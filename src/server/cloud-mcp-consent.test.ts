@@ -59,6 +59,22 @@ it("requires a pinned grant after the real OAuth callback and honors a live chan
     await res.body?.cancel();
   }
   await configure("logging.googleapis.com");
+  for (const extra of [
+    [],
+    "not-an-object",
+    { mcpTools: ["logging.googleapis.com"] },
+    { quotaProject: 42 },
+    { mcpTools: null },
+    { mcpTools: "logging.googleapis.com\nmisspelled.invalid list_logs" },
+    { mcpTools: "logging.googleapis.com *" },
+    { mcpTools: "run.googleapis.com", quotaProject: "invalid project" },
+  ]) {
+    const rejected = await request("/api/oauth/configs/" + service, { clientId: "dedicated", extra }, admin, "PUT");
+    expect(rejected.status).toBe(400);
+    expect(await rejected.text()).not.toMatch(/misspelled|invalid project/);
+    const configs = await request("/api/oauth/configs?service=" + service);
+    expect(await configs.json()).toMatchObject([{ extra: { mcpTools: "logging.googleapis.com" } }]);
+  }
   const start = await request("/v1/connections/" + service + "/connect", { scope });
   const { data } = z
     .object({

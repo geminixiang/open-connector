@@ -3,6 +3,7 @@ import type { IOAuthClientConfigStore, OAuthClientConfig } from "./oauth-client-
 
 import { describe, expect, it } from "vitest";
 import { createCatalogStore } from "../catalog-store.ts";
+import { provider as cloudMcp } from "../providers/google_cloud_mcp/definition.ts";
 import { readOAuthClientEnvironment } from "./oauth-client-config-environment.ts";
 import { OAuthClientConfigService, resolveOAuthClientSnapshot } from "./oauth-client-config-service.ts";
 
@@ -412,6 +413,29 @@ describe("OAuthClientConfigService environment clients", () => {
       environmentClients: readOAuthClientEnvironment(environment, catalog.providers),
     });
   }
+
+  it.each([
+    { field: "MCP_TOOLS", value: "logging.googleapis.com\r\n\r\nprivate-marker.invalid read", reason: /line 3/ },
+    { field: "MCP_TOOLS", value: "logging.googleapis.com private-marker *", reason: /line 1/ },
+    { field: "QUOTA_PROJECT", value: "private-marker invalid", reason: /quota project/i },
+  ])("rejects invalid Cloud MCP $field ($reason) at startup without exposing values", ({ field, value, reason }) => {
+    expect.assertions(3);
+    try {
+      createService(
+        {
+          OAUTH_GOOGLE_CLOUD_MCP_CLIENT_ID: "private-marker-client",
+          OAUTH_GOOGLE_CLOUD_MCP_CLIENT_SECRET: "private-marker-secret",
+          [`OAUTH_GOOGLE_CLOUD_MCP_${field}`]: value,
+        },
+        new MemoryOAuthClientConfigStore(),
+        [cloudMcp, oauthProvider("google_cloud")],
+      );
+    } catch (error) {
+      expect(String(error)).toContain("OAUTH_GOOGLE_CLOUD_MCP_");
+      expect(String(error)).toMatch(reason);
+      expect(String(error)).not.toContain("private-marker");
+    }
+  });
 
   it("uses an OAUTH_<SERVICE>_CLIENT_ID and _CLIENT_SECRET pair as the application client", async () => {
     const service = createService({

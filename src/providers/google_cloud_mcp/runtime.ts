@@ -1,17 +1,19 @@
 import type { OAuthProviderContext, ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-executors.ts";
 import type { ProviderFetch } from "../provider-runtime.ts";
-import type { AllowedServer } from "./policy.ts";
-import type { Client, ListToolsResult } from "@modelcontextprotocol/client";
+import type { AllowedServer } from "./config.ts";
+import type { Client, ListToolsResult, Tool } from "@modelcontextprotocol/client";
 
 import { isInputRequiredResult } from "@modelcontextprotocol/client";
+import { Buffer } from "node:buffer";
 import { optionalString, requiredRawString, requiredRecord } from "../../core/cast.ts";
-import { withMcpToolClient } from "../mcp-tools.ts";
+import { McpResponseLimitError, withMcpToolClient } from "../mcp-tools.ts";
 import {
   providerInputError,
   ProviderRequestError,
-  providerResponseError,
+  readProviderErrorBody,
   runProviderRequest,
 } from "../provider-runtime.ts";
+import { CloudMcpError } from "./errors.ts";
 
 interface CloudContext extends OAuthProviderContext {
   servers: readonly AllowedServer[];
@@ -35,21 +37,73 @@ function continuationIndex(cursor: unknown, limit: number, step = 1): number {
   return index;
 }
 
-async function readToolPage(client: Client, signal: AbortSignal, pageIndex: number): Promise<ListToolsResult> {
+async function discover(
+  client: Client,
+  signal: AbortSignal,
+  server: AllowedServer,
+  exact: unknown,
+  token: string,
+  prefix: string,
+) {
   const seen = new Set<string>();
+  const enabled = server.tools;
+  const tools: Array<ReturnType<typeof describe>> = [];
+  let index: { name: string; enabled: boolean }[] | undefined;
+  let remaining = maxResponseBytes - '{"tools":[]}'.length;
   let cursor: string | undefined;
-  for (let page = 0; page <= pageIndex; page++) {
+  do {
     signal.throwIfAborted();
     const result: ListToolsResult = await client.request({ method: "tools/list", params: { cursor } }, { signal });
-    const next = result.nextCursor;
-    if (next !== undefined && (!next || seen.has(next) || next.length > maxCursorLength))
-      throw providerResponseError("Invalid tool page cursor.");
-    if (page === pageIndex) return result;
-    if (!next) break;
-    seen.add(next);
-    cursor = next;
+    for (const entry of result.tools) {
+      if (exact !== undefined ? entry.name !== exact : !entry.name.startsWith(prefix)) continue;
+      const active = enabled.has(entry.name);
+      if (!index) {
+        const item = describe(entry, active);
+        const json = JSON.stringify(item);
+        if (json.includes(token)) throw new CloudMcpError("invalid_output");
+        remaining -= Buffer.byteLength(json) + (tools.length ? 1 : 0);
+        if (remaining >= 0) {
+          tools.push(item);
+          if (exact !== undefined) return { tools };
+          continue;
+        }
+        if (exact !== undefined) throw new CloudMcpError("invalid_output");
+        index = tools.map(({ name, enabled: flag }) => ({ name, enabled: flag }));
+        tools.length = 0;
+      }
+      index.push({ name: entry.name, enabled: active });
+    }
+    cursor = result.nextCursor;
+    if (cursor !== undefined) {
+      if (!cursor || cursor.length > maxCursorLength || seen.has(cursor)) throw new CloudMcpError("protocol");
+      seen.add(cursor);
+    }
+  } while (cursor !== undefined);
+  if (!index) return { tools };
+  const summary = { tools: index, schemasOmitted: true };
+  const json = JSON.stringify(summary);
+  if (json.includes(token)) throw new CloudMcpError("invalid_output");
+  if (Buffer.byteLength(json) <= maxResponseBytes) return summary;
+  let common = index[0]!.name;
+  for (const { name } of index) {
+    let end = prefix.length;
+    while (end < common.length && common[end] === name[end]) end++;
+    common = common.slice(0, end);
+    if (end === prefix.length) break;
   }
-  throw providerResponseError("Requested tool page is no longer available.");
+  const prefixes = new Set<string>();
+  const matches = [];
+  for (const item of index) {
+    if (item.name === common) matches.push(item);
+    else prefixes.add(item.name.slice(0, common.length + 1));
+  }
+  const groups = { tools: matches, schemasOmitted: true, prefixes: [...prefixes].sort() };
+  checkOutput(groups, token);
+  return groups;
+}
+
+function describe({ name, title, description, inputSchema, outputSchema, annotations }: Tool, enabled: boolean) {
+  return { name, title, description, inputSchema, outputSchema, annotations, enabled };
 }
 
 export const handlers: ProviderActionHandlers<"google_cloud_mcp", ProviderRuntimeHandler<CloudContext>> = {
@@ -66,41 +120,34 @@ export const handlers: ProviderActionHandlers<"google_cloud_mcp", ProviderRuntim
         server,
         title,
         documentation,
-        enabledToolCount: tools.length,
+        enabledToolCount: tools.size,
       })),
       nextCursor: offset + pageSize < matches.length ? String(offset + pageSize) : undefined,
     };
   },
   async list_tools(input, context) {
     const server = configuredServer(context, input.server);
-    const pageIndex = continuationIndex(input.cursor, Number.MAX_SAFE_INTEGER);
-    return withServer({ context, server, method: "tools/list" }, async (client, signal) => {
-      const { tools, nextCursor } = await readToolPage(client, signal, pageIndex);
-      return {
-        tools: tools.map(({ name, title, description, inputSchema, outputSchema, annotations }) => ({
-          name,
-          title,
-          description,
-          inputSchema,
-          outputSchema,
-          annotations,
-          enabled: server.tools.includes(name),
-        })),
-        nextCursor: nextCursor !== undefined ? String(pageIndex + 1) : undefined,
-      };
-    });
+    if (input.cursor !== undefined)
+      throw providerInputError("Tool discovery now follows cursors internally. Omit cursor.");
+    if (input.tool !== undefined) requiredRawString(input.tool, "tool", providerInputError);
+    const prefix = input.prefix === undefined ? "" : requiredRawString(input.prefix, "prefix", providerInputError);
+    if (prefix && input.tool !== undefined) throw providerInputError("Choose either tool or prefix.");
+    return withServer({ context, server, method: "tools/list" }, (client, signal) =>
+      discover(client, signal, server, input.tool, context.accessToken, prefix),
+    );
   },
   async call_tool(input, context) {
     const server = configuredServer(context, input.server);
     const name = requiredRawString(input.tool, "tool", providerInputError);
-    if (!server.tools.includes(name)) throw providerInputError("This tool is not enabled for this server.");
+    if (!server.tools.has(name)) throw providerInputError("This tool is not enabled for this server.");
     const args = requiredRecord(input.arguments, "arguments", providerInputError);
     return withServer({ context, server, method: "tools/call" }, async (client, signal) => {
       const result = await client.request(
         { method: "tools/call", params: { name, arguments: args } },
         { signal, allowInputRequired: true },
       );
-      if (isInputRequiredResult(result) || result.isError) throw providerResponseError("The tool reported an error.");
+      if (isInputRequiredResult(result)) throw new CloudMcpError("input_required");
+      if (result.isError) throw CloudMcpError.tool(result);
       return { content: result.content, structuredContent: result.structuredContent };
     });
   },
@@ -114,7 +161,7 @@ interface ServerRequest {
 
 function pinnedTransport(context: CloudContext, server: AllowedServer, signal: AbortSignal): ProviderFetch {
   return async (url, init) => {
-    if (String(url) !== server.endpoint) throw providerResponseError("Unexpected MCP destination.");
+    if (String(url) !== server.endpoint) throw new CloudMcpError("protocol");
     if (init?.method !== "POST") return new Response(null, { status: 405 });
     signal.throwIfAborted();
     const headers = new Headers(init.headers);
@@ -127,8 +174,8 @@ function pinnedTransport(context: CloudContext, server: AllowedServer, signal: A
       signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
     });
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new ProviderRequestError(response.status, "Google Cloud MCP request rejected.");
+      const body = await readProviderErrorBody(response, "Google Cloud MCP", signal);
+      throw CloudMcpError.http(response.status, body);
     }
     return response;
   };
@@ -139,6 +186,7 @@ function withServer(
   run: (client: Client, signal: AbortSignal) => Promise<object>,
 ): Promise<object> {
   return runProviderRequest({ signal: context.signal, label: "Google Cloud MCP" }, async (signal) => {
+    let phase = "initialization";
     try {
       signal.throwIfAborted();
       const output = await withMcpToolClient(
@@ -148,28 +196,40 @@ function withServer(
           redirect: "manual",
           maxResponseBytes,
           maxSessionBytes: discoveryBudget,
+          protocolError: CloudMcpError.protocol,
           signal,
           fetcher: pinnedTransport(context, server, signal),
         },
-        (client) => run(client, signal),
+        (client) => {
+          phase = method;
+          return run(client, signal);
+        },
       );
-      const json = JSON.stringify(output);
-      if (json.includes(context.accessToken) || new TextEncoder().encode(json).byteLength > maxResponseBytes)
-        throw providerResponseError("Invalid Google Cloud MCP output.");
+      if (method === "tools/call") checkOutput(output, context.accessToken);
       return output;
     } catch (error) {
       const status = signal.aborted ? 504 : error instanceof ProviderRequestError ? error.status : 502;
+      const failure =
+        !signal.aborted && error instanceof CloudMcpError
+          ? error
+          : new CloudMcpError(
+              status === 504
+                ? "interrupted"
+                : error instanceof McpResponseLimitError
+                  ? "invalid_output"
+                  : "request_failed",
+            );
       const hint = method === "tools/call" ? " Outcome may be unknown. Do not retry without verifying the result." : "";
-      if (status === 401)
-        throw new ProviderRequestError(401, `Google rejected the access token. Check the connection.${hint}`);
-      if (status === 403)
-        throw new ProviderRequestError(
-          403,
-          `Google denied access. Check the cloud-platform OAuth scope, IAM and API enablement.${hint}`,
-        );
-      if (status === 429) throw providerResponseError(`Google Cloud MCP quota or rate limit reached.${hint}`);
-      if (status === 504) throw new ProviderRequestError(504, `Google Cloud MCP request interrupted.${hint}`);
-      throw providerResponseError(`Google Cloud MCP request failed.${hint}`);
+      throw new ProviderRequestError(
+        status === 401 || status === 403 || status === 504 ? status : 502,
+        `Google Cloud MCP ${phase}: ${failure.message}${hint}`,
+        { category: failure.category },
+      );
     }
   });
+}
+
+function checkOutput(output: object, token: string) {
+  const json = JSON.stringify(output);
+  if (json.includes(token) || Buffer.byteLength(json) > maxResponseBytes) throw new CloudMcpError("invalid_output");
 }

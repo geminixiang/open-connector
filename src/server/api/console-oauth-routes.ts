@@ -269,6 +269,36 @@ export function createConsoleOAuthRoutes({
   });
 
   app.get("/api/oauth/configs", async (context) => {
+    const service = context.req.query("service");
+    if (service !== undefined) {
+      try {
+        const config = await oauthClientConfigs.getSummary(service);
+        const oauthSource = (await saasProject?.getSource(service)) ?? { mode: "local" };
+        if (context.req.query("view") === "status")
+          return context.json([
+            {
+              service,
+              configured: config.configured,
+              missingFields: config.missingFields,
+              oauthSource: { mode: oauthSource.mode },
+            },
+          ]);
+        return context.json([
+          {
+            ...config,
+            oauthSource,
+            customClientAvailable: oauthSource.mode === "saas" ? false : config.customClientAvailable,
+          },
+        ]);
+      } catch (error) {
+        if (
+          error instanceof OAuthClientConfigError &&
+          (error.code === "unknown_service" || error.code === "unsupported_auth_type")
+        )
+          return context.json([]);
+        throw error;
+      }
+    }
     const configs = await oauthClientConfigs.listConfigs();
     const sources = await saasProject?.listSources();
     return context.json(
@@ -283,6 +313,8 @@ export function createConsoleOAuthRoutes({
   app.put("/api/oauth/configs/:service", async (context) => {
     const service = context.req.param("service");
     const body = await readJsonBody(context);
+    if (service === "google_cloud_mcp" && body.extra !== undefined && !optionalRecord(body.extra))
+      return jsonError(context, 400, "invalid_input", "Expected a Google Cloud MCP configuration object.");
     return writeOAuthResult(
       context,
       oauthClientConfigs.upsertConfig({

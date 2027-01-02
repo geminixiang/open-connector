@@ -2,6 +2,7 @@ import type { ExecutionContext, OAuthCredential } from "../../core/types.ts";
 
 import { expect, it } from "vitest";
 import { allowedServers } from "./policy.ts";
+import { googleCloudMcpServers } from "./servers.ts";
 
 const cloud: OAuthCredential = {
   authType: "oauth2",
@@ -18,6 +19,23 @@ function configured(mcpTools: string, quotaProject = "project-one"): ExecutionCo
     oauthClient: { clientId: "dedicated", extra: { mcpTools, quotaProject } },
   };
 }
+
+it("keeps grants separate across the full Cloud MCP catalog and rejects a malformed final grant", () => {
+  const entries = googleCloudMcpServers.toReversed();
+  const lines = entries.map(({ server }) => server);
+  const tools = Array.from({ length: 256 }, (_, i) => `read_${i}`);
+  for (const tool of tools) lines.push(`${server}\t${tool}`, `${server} ${tool}`);
+  for (const [i, entry] of entries.entries()) lines.push(`${entry.server} tool_${i}`);
+  const policy = lines.join("\r\n");
+  const allowed = allowedServers(configured(policy), cloud);
+  expect(allowed.map((entry) => [entry.endpoint, [...entry.tools]])).toEqual(
+    entries.map((entry, i) => [entry.endpoint, entry.server === server ? [...tools, `tool_${i}`] : [`tool_${i}`]]),
+  );
+  expect(() => allowedServers(configured(`${policy}\n${server} *`), cloud)).toThrow(
+    expect.objectContaining({ status: 403, message: expect.stringContaining(`line ${lines.length + 1}.`) }),
+  );
+});
+
 it("limits discovery and dispatch to exact server keys and exact operator tool names", () => {
   expect(
     allowedServers(
@@ -28,10 +46,10 @@ it("limits discovery and dispatch to exact server keys and exact operator tool n
     {
       server,
       endpoint: "https://logging.googleapis.com/mcp",
-      tools: ["list_log_entries"],
+      tools: new Set(["list_log_entries"]),
       quotaProject: "project-one",
     },
-    { server: "run.googleapis.com", tools: [] },
+    { server: "run.googleapis.com", tools: new Set() },
   ]);
 });
 it.each([
@@ -58,6 +76,6 @@ it("cannot switch principals or clients, reuse an unverified grant or inject a q
 it("distinguishes an empty allowlist from invalid configuration and resolves explicit regional keys", () => {
   expect(allowedServers(configured(""), cloud)).toEqual([]);
   expect(allowedServers(configured("composer.us-central1.rep.googleapis.com list_environments"), cloud)).toMatchObject([
-    { endpoint: "https://composer.us-central1.rep.googleapis.com/mcp", tools: ["list_environments"] },
+    { endpoint: "https://composer.us-central1.rep.googleapis.com/mcp", tools: new Set(["list_environments"]) },
   ]);
 });
